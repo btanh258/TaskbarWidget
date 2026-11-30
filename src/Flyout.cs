@@ -340,6 +340,11 @@ namespace BatteryBar
             }
         }
 
+        internal static string MissingReadingLabel(string kind)
+        {
+            return Kinds.IsSystem(kind) ? "No reading available" : "Not connected";
+        }
+
         void PaintRow(Graphics g, Row row, float y)
         {
             bool on = row.R != null;
@@ -377,7 +382,7 @@ namespace BatteryBar
                 using (var b = new SolidBrush(row.Hidden ? t.Sub : t.Fill)) Fill(g, b, fill, 3 * s);
             }
             string sub;
-            if (!on) sub = "Not connected";
+            if (!on) sub = MissingReadingLabel(row.Kind);
             else if (sys) sub = row.R.Source + (row.R.Detail != null ? "  ·  " + row.R.Detail : "");
             else sub = row.R.Source + (row.R.Charging ? "  ·  Charging" : "") + (row.R.Pct <= 15 && !row.R.Charging ? "  ·  Low" : "");
             if (row.Hidden) sub += "  ·  Hidden on taskbar";

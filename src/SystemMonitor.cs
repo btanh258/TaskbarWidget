@@ -29,8 +29,8 @@
 //            (new in 1.2.18) — same fallback LibreHardwareMonitor uses,
 //            since some APUs expose GFX temp without edge temp. GPU power
 //            = NVML, ADL PMLog board/ASIC power or ADL Overdrive 6 ASIC
-//            power. GPU clocks = NVML, else ADL PMLog sensors 1 (GPU)
-//            / 2 (VRAM). Readings are simply omitted when no sensor
+//            power. GPU clocks = NVML, ADL PMLog sensors 1 (GPU) / 2
+//            (VRAM), or ADL Overdrive N. Readings are omitted when no sensor
 //            answers, exactly like TraySense's g_ok flag.
 //   Network = PDH \Network Interface(*)\Bytes Received/Sent per sec,
 //            summed over every interface except loopback (new in 1.2.5,
@@ -135,14 +135,17 @@ namespace BatteryBar
         AdlCountFn adlCount;
         AdlPmLogFn adlPmLog;
         AdlCurrentPowerFn adlCurrentPower;
+        AdlPerformanceStatusFn adlPerformanceStatus;
         string adlInitWhy = "driver unavailable";
         string adlAdapterName;
         string gpuPowerWhy;
         readonly byte[] adlBuf = new byte[2052];
-        // One ADL driver call per poll: power + both clocks share it.
+        // Share PMLog across meters and read legacy clocks together.
         bool adlFresh;
         int adlQueryStatus;
         int adlCachedIndex = -1;
+        bool adlClockQueried;
+        AdlPerformanceStatus adlClocks;
 
         public List<Reading> Poll()
         {
@@ -152,6 +155,7 @@ namespace BatteryBar
                 // clocks share one driver call instead of three.
                 adlFresh = false;
                 adlCachedIndex = -1;
+                adlClockQueried = false;
                 var list = new List<Reading>();
                 var log = new StringBuilder();
                 log.AppendLine("System monitor at " + DateTime.Now);
@@ -248,20 +252,21 @@ namespace BatteryBar
                 double w;
                 if (GpuPower(out w))
                 {
-                    list.Add(Make("sys:gpupower", "GPU power", "gpupower", 0, "GPU " + (int)Math.Round(w) + "W", (int)Math.Round(w) + "W", null, true));
+                    list.Add(Make("sys:gpupower", "GPU power", "gpupower", 0, "GPU " + (int)Math.Round(w) + "W", (int)Math.Round(w) + "W", gpuPowerSrc, true));
                     log.AppendLine("  gpu power: " + w.ToString("F0") + "W (" + gpuPowerSrc + ")");
                 }
                 else log.AppendLine("  gpu power: unavailable (" + gpuPowerWhy + ")");
                 uint mhz;
-                if (GpuClock(0, out mhz))
+                string clockSource;
+                if (GpuClock(false, out mhz, out clockSource))
                 {
-                    list.Add(Make("sys:gpuclk", "GPU clock", "gpuclk", 0, "GPU " + mhz + "MHz", mhz + "MHz", null, true));
-                    log.AppendLine("  gpu clock: " + mhz + " MHz");
+                    list.Add(Make("sys:gpuclk", "GPU clock", "gpuclk", 0, "GPU " + mhz + "MHz", mhz + "MHz", clockSource, true));
+                    log.AppendLine("  gpu clock: " + mhz + " MHz (" + clockSource + ")");
                 }
-                if (GpuClock(2, out mhz))
+                if (GpuClock(true, out mhz, out clockSource))
                 {
-                    list.Add(Make("sys:memclk", "VRAM clock", "memclk", 0, "VRAM " + mhz + "MHz", mhz + "MHz", null, true));
-                    log.AppendLine("  vram clock: " + mhz + " MHz");
+                    list.Add(Make("sys:memclk", "VRAM clock", "memclk", 0, "VRAM " + mhz + "MHz", mhz + "MHz", clockSource, true));
+                    log.AppendLine("  vram clock: " + mhz + " MHz (" + clockSource + ")");
                 }
                 // Network throughput, last in the cluster: down/up bytes/s
                 // summed over every network interface except loopback.
@@ -1189,20 +1194,23 @@ namespace BatteryBar
             catch (Exception ex) { gpuPowerWhy = ex.GetType().Name; return false; }
         }
 
-        bool GpuClock(int type, out uint mhz)
+        bool GpuClock(bool memory, out uint mhz, out string source)
         {
             mhz = 0;
+            source = null;
             try
             {
                 if (NvmlInit() && nvmlClock != null)
                 {
                     uint c = 0;
-                    if (nvmlClock(nvmlDev, type, ref c) == 0 && c != 0) { mhz = c; return true; }
+                    if (nvmlClock(nvmlDev, memory ? 2 : 0, ref c) == 0 && c != 0)
+                    {
+                        mhz = c;
+                        source = "NVML";
+                        return true;
+                    }
                 }
-                // AMD: ADL PMLog sensor 1 = GPU clock, 2 = VRAM clock.
-                // NVML clock types are 0 = graphics, 2 = memory.
-                if (AdlClock(type == 0 ? 1 : 2, out mhz)) return true;
-                return false;
+                return AdlInit() && AdlClock(memory, out mhz, out source);
             }
             catch { return false; }
         }
@@ -1228,6 +1236,7 @@ namespace BatteryBar
                 var info = GetProc<AdlInfoFn>(lib, "ADL2_Adapter_AdapterInfo_Get");
                 adlPmLog = GetProc<AdlPmLogFn>(lib, "ADL2_New_QueryPMLogData_Get");
                 adlCurrentPower = GetProc<AdlCurrentPowerFn>(lib, "ADL2_Overdrive6_CurrentPower_Get");
+                adlPerformanceStatus = GetProc<AdlPerformanceStatusFn>(lib, "ADL2_OverdriveN_PerformanceStatus_Get");
                 adlInitWhy = "adapter enumeration API missing";
                 if (adlCreate == null || adlCount == null || info == null) return false;
                 adlMalloc = new AdlMallocFn(AdlAlloc);
@@ -1335,20 +1344,35 @@ namespace BatteryBar
             return false;
         }
 
-        bool AdlClock(int sensor, out uint mhz)
+        internal bool AdlClock(bool memory, out uint mhz, out string source)
         {
             mhz = 0;
-            try
+            source = null;
+            if (AdlQuery(adlIndex))
             {
-                if (!AdlInit()) return false;
-                if (!AdlQuery(adlIndex)) return false;
-                bool sup;
-                int v = AdlSensor(sensor, out sup);
-                if (!sup || v <= 0 || v > 10000) return false;
-                mhz = (uint)v;
-                return true;
+                bool supported;
+                int value = AdlSensor(memory ? 2 : 1, out supported);
+                if (supported && value > 0 && value <= 10000)
+                {
+                    mhz = (uint)value;
+                    source = "ADL PMLog";
+                    return true;
+                }
             }
-            catch { return false; }
+            if (adlPerformanceStatus == null) return false;
+            if (!adlClockQueried)
+            {
+                adlClockQueried = true;
+                adlClocks = new AdlPerformanceStatus();
+                AdlPerformanceStatus status;
+                if (adlPerformanceStatus(adlCtx, adlIndex, out status) == 0) adlClocks = status;
+            }
+            // Overdrive N clocks are in 10 kHz units.
+            int raw = memory ? adlClocks.MemoryClock : adlClocks.CoreClock;
+            if (raw < 100 || raw > 10000 * 100) return false;
+            mhz = (uint)((raw + 50) / 100);
+            source = "ADL Overdrive N";
+            return true;
         }
 
         // ---------------- GPU temp / power (D3DKMT) ----------------
@@ -1445,6 +1469,15 @@ namespace BatteryBar
     delegate int AdlInfoFn(IntPtr context, [In, Out] AdlAdapterInfo[] adapters, int size);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int AdlCurrentPowerFn(IntPtr context, int adapterIndex, int powerType, out int value);
+    [StructLayout(LayoutKind.Sequential)]
+    struct AdlPerformanceStatus
+    {
+        public int CoreClock, MemoryClock, DcefClock, GfxClock, UvdClock, VceClock;
+        public int GpuActivityPercent, CoreLevel, MemoryLevel, DcefLevel, GfxLevel, UvdLevel, VceLevel;
+        public int BusSpeed, BusLanes, MaxBusLanes, Vddc, Vddci;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int AdlPerformanceStatusFn(IntPtr context, int adapterIndex, out AdlPerformanceStatus status);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int AdlPmLogFn(IntPtr context, int adapterIndex, IntPtr log);
 

@@ -301,6 +301,28 @@ namespace BatteryBar
             };
             type.GetField("adlPmLog", Hidden).SetValue(monitor, pm);
             Check(monitor.AdlPower(out watts) && watts == 17 && calls == 3, "PMLog succeeds without polling Overdrive");
+
+            int clockCalls = 0;
+            status = 0;
+            AdlPerformanceStatusFn readClocks = delegate(IntPtr ctx, int adapter, out AdlPerformanceStatus clocks)
+            {
+                Check(adapter == rx.Index, "Overdrive N clock request uses the selected adapter");
+                clockCalls++;
+                clocks = new AdlPerformanceStatus { CoreClock = 127550, MemoryClock = 175000 };
+                return status;
+            };
+            type.GetField("adlPerformanceStatus", Hidden).SetValue(monitor, readClocks);
+            uint mhz;
+            string source;
+            Check(monitor.AdlClock(false, out mhz, out source) && mhz == 1276 && source == "ADL Overdrive N", "Legacy Radeon GPU clock");
+            Check(monitor.AdlClock(true, out mhz, out source) && mhz == 1750 && clockCalls == 1, "One legacy query for both clocks");
+            type.GetField("adlClockQueried", Hidden).SetValue(monitor, false);
+            status = -8;
+            Check(!monitor.AdlClock(false, out mhz, out source) && mhz == 0 &&
+                !monitor.AdlClock(true, out mhz, out source) && clockCalls == 2, "Failed query does not show stale clocks");
+            Check(Flyout.MissingReadingLabel("gpupower") == "No reading available" &&
+                Flyout.MissingReadingLabel("gpuclk") == "No reading available" &&
+                Flyout.MissingReadingLabel("mouse") == "Not connected", "Missing sensor data uses a system status");
         }
 
         static void FreshnessAndScroll()
