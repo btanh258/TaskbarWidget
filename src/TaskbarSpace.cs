@@ -100,6 +100,11 @@ namespace BatteryBar
             int[] bt, bool btLeft, int[] sys, bool sysLeft)
         {
             var free = FreeSlots(occupied, tray, gap);
+            // Pin the leading left cluster before maximizing the visible item count.
+            // With both on the left, Bluetooth precedes System.
+            Layout anchored;
+            if (btLeft && TryLeftAnchor(free, tray, offset, gap, bt, sys, sysLeft, true, out anchored)) return anchored;
+            if (sysLeft && TryLeftAnchor(free, tray, offset, gap, sys, bt, btLeft, false, out anchored)) return anchored;
             // Widths increase with the number of complete items. Discard counts that
             // could not fit even if the other cluster were absent.
             int maxWidth = 0;
@@ -122,6 +127,64 @@ namespace BatteryBar
                 if (best.BtCount + best.SysCount > 0) return best;
             }
             return new Layout();
+        }
+
+        static bool TryLeftAnchor(List<Rectangle> free, int tray, int offset, int gap, int[] leading, int[] other,
+            bool otherLeft, bool leadingIsBt, out Layout result)
+        {
+            result = new Layout();
+            if (leading.Length < 2) return false;
+
+            int anchor = -1, room = 0;
+            foreach (var slot in free)
+            {
+                int x = Math.Max(slot.Left, offset);
+                if (slot.Right - x < leading[1]) continue;
+                anchor = x;
+                room = slot.Right - x;
+                break;
+            }
+            if (anchor < 0) return false;
+
+            int bestCount = 0, bestGroups = 0, bestDistance = int.MaxValue;
+            for (int n = 1; n < leading.Length && leading[n] <= room; n++)
+            {
+                int end = anchor + leading[n];
+                int otherCount = 0, otherX = -1, distance = int.MaxValue;
+                foreach (var slot in free)
+                {
+                    // The second left cluster follows the first. A right cluster
+                    // may also use free space before the anchor.
+                    if (!otherLeft)
+                        FitOther(slot.Left, Math.Min(slot.Right, anchor - gap), tray - offset, false,
+                            other, ref otherCount, ref otherX, ref distance);
+                    FitOther(Math.Max(slot.Left, end + gap), slot.Right, otherLeft ? end + gap : tray - offset,
+                        otherLeft, other, ref otherCount, ref otherX, ref distance);
+                }
+                int count = n + otherCount, groups = otherCount > 0 ? 2 : 1;
+                if (count < bestCount || (count == bestCount && (groups < bestGroups ||
+                    (groups == bestGroups && distance >= bestDistance)))) continue;
+                bestCount = count;
+                bestGroups = groups;
+                bestDistance = distance;
+                result = leadingIsBt ? new Layout { BtX = anchor, BtCount = n, SysX = otherX, SysCount = otherCount }
+                    : new Layout { SysX = anchor, SysCount = n, BtX = otherX, BtCount = otherCount };
+            }
+            return true;
+        }
+
+        static void FitOther(int left, int right, int edge, bool onLeft, int[] widths, ref int count, ref int x, ref int distance)
+        {
+            int n = Array.BinarySearch(widths, right - left);
+            if (n < 0) n = ~n - 1;
+            if (n <= 0 || n < count) return;
+            int desired = onLeft ? edge : edge - widths[n];
+            int pos = Math.Max(left, Math.Min(desired, right - widths[n]));
+            int delta = Math.Abs(pos - desired);
+            if (n == count && delta >= distance) return;
+            count = n;
+            x = pos;
+            distance = delta;
         }
 
         internal static List<Rectangle> FreeSlots(List<Rectangle> occupied, int tray, int gap)

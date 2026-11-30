@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.30
+# Taskbar Widget 1.2.31
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.31
+
+Cụm đặt bên trái bám vào khoảng trống đầu tiên đủ cho một mục, tính từ Offset. Khi chỗ đó hẹp, widget thu gọn từng mục. Nếu Start hoặc Widgets chiếm mép trái, widget chừa chỗ cho nút Windows.
 
 ## Có gì mới trong 1.2.30
 

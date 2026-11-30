@@ -78,6 +78,22 @@ namespace BatteryBar
             var split = new List<Rectangle> { new Rectangle(206, 0, 438, 1) };
             var mixed = TaskbarSpace.FitItems(split, tray, 0, gap, new[] { 0, 70, 150, 230 }, false, metrics, true);
             Check(mixed.BtCount == 2 && mixed.SysCount == 2 && mixed.SysX == 0 && mixed.BtX == 650, "Partial strips around app buttons");
+            // A wide gap beyond the app buttons must not pull a left-anchored
+            // strip away from a narrower gap that can still show some items.
+            foreach (int scale in new[] { 100, 125, 150 })
+            {
+                int limit = 1000 * scale / 100, margin = 6 * scale / 100;
+                var items = new[] { 0, scale, 2 * scale, 3 * scale, 4 * scale };
+                var apps = new List<Rectangle> { new Rectangle(2 * scale + margin, 0, scale, 1) };
+                var fit = TaskbarSpace.FitItems(apps, limit, 0, margin, new[] { 0, scale }, false, items, true);
+                Check(fit.SysX == 0 && fit.SysCount == 2 && fit.BtCount == 1, "Keep partial System strip at the left edge");
+                apps.Insert(0, new Rectangle(0, 0, scale / 2, 1));
+                fit = TaskbarSpace.FitItems(apps, limit, 0, margin, Bar.EmptyWidths, false, items, true);
+                Check(fit.SysX == scale / 2 + margin && fit.SysCount == 1, "Start after the leftmost occupied control");
+                apps.Clear();
+                fit = TaskbarSpace.FitItems(apps, limit, 15, margin, items, true, items, true);
+                Check(fit.BtX == 15 && fit.SysX >= fit.BtX + items[fit.BtCount] + margin, "Shared left anchor with user offset");
+            }
             var random = new Random(27);
             for (int sample = 0; sample < 500; sample++)
             {
