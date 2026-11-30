@@ -137,7 +137,7 @@ namespace BatteryBar
         List<Row> Rows()
         {
             var fresh = app.Fresh().ToDictionary(r => r.Key);
-            var keys = app.Settings.Names.Keys.Union(fresh.Keys).ToList();
+            var keys = app.Settings.Names.Keys.Where(k => !k.StartsWith("win:", StringComparison.Ordinal)).Union(fresh.Keys).ToList();
             var rows = new List<Row>();
             foreach (var k in keys)
             {

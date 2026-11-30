@@ -535,6 +535,13 @@ namespace BatteryBar
 
         public List<Reading> PollAll(bool forceHidpp)
         {
+            bool complete;
+            return PollAll(forceHidpp, out complete);
+        }
+
+        public List<Reading> PollAll(bool forceHidpp, out bool windowsSnapshotComplete)
+        {
+            windowsSnapshotComplete = false;
             var all = new List<Reading>();
             if (Demo)
             {
@@ -561,7 +568,9 @@ namespace BatteryBar
             Run("MCHOSE", mchose.Poll, all, log);
             Run("ATK/VXE", atk.Poll, all, log);
             Run("Generic HID battery", generic.Poll, all, log);
-            Run("Windows / Bluetooth", windows.Poll, all, log);
+            bool scanned = false;
+            Run("Windows / Bluetooth", delegate(List<Reading> readings) { windows.Poll(readings); scanned = true; }, all, log);
+            windowsSnapshotComplete = scanned;
             try { DongleReport.Write(log); } catch (Exception e) { log.AppendLine("dongle report: error " + e.Message); }
             Log = log.ToString();
             return all;

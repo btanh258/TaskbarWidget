@@ -13,7 +13,7 @@ namespace BatteryBar
 {
     static class Program
     {
-        public const string Version = "1.2.32";
+        public const string Version = "1.2.33";
         public const string Repo = "https://github.com/btanh258/TaskbarWidget";
         const string MutexName = "TaskbarWidget.Single";
         public const string ShowEvent = "TaskbarWidget.ShowSettings";
@@ -531,10 +531,11 @@ namespace BatteryBar
             while (true)
             {
                 List<Reading> list;
-                try { list = Poller.PollAll(false); }
-                catch (Exception e) { list = new List<Reading>(); Poller.Log += "poll failed: " + e + "\r\n"; }
+                bool windowsSnapshotComplete = false;
+                try { list = Poller.PollAll(false, out windowsSnapshotComplete); }
+                catch (Exception e) { windowsSnapshotComplete = false; list = new List<Reading>(); Poller.Log += "poll failed: " + e + "\r\n"; }
                 try { Directory.CreateDirectory(Settings.Dir); File.WriteAllText(Path.Combine(Settings.Dir, "last-check.txt"), Poller.Log + "\r\n" + Sys.Log); } catch { }
-                try { ui.BeginInvoke(new Action(() => Apply(list))); } catch { return; }
+                try { ui.BeginInvoke(new Action(() => Apply(list, windowsSnapshotComplete))); } catch { return; }
                 wake.WaitOne(Settings.Interval * 1000);
             }
         }
@@ -557,8 +558,19 @@ namespace BatteryBar
             }
         }
 
-        void Apply(List<Reading> list)
+        internal void RemoveMissingWindowsDevices(List<Reading> list)
         {
+            var current = new HashSet<string>(list.Select(r => r.Key));
+            foreach (var key in Latest.Keys.Where(k => k.StartsWith("win:", StringComparison.Ordinal) && !current.Contains(k)).ToList())
+            {
+                Latest.Remove(key);
+                seen.Remove(key);
+            }
+        }
+
+        void Apply(List<Reading> list, bool windowsSnapshotComplete = false)
+        {
+            if (windowsSnapshotComplete) RemoveMissingWindowsDevices(list);
             polledOnce = true;
             LastPoll = DateTime.Now;
             bool newName = false;

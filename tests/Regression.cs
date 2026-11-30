@@ -29,6 +29,7 @@ namespace BatteryBar
                 Temperatures();
                 NetworkCounters();
                 GpuSamples();
+                RadeonPower();
                 FreshnessAndScroll();
                 TaskDefinition();
                 Console.WriteLine("PASS: default and saved layouts, taskbar layout, SSD descriptors, GPU and network counters, expiry, scrolling, and startup task definition");
@@ -181,14 +182,19 @@ namespace BatteryBar
                             bounds.Right - bounds.Left == widths[count], "Rendered partial strip width");
                         Check(bar.PrefixWidths.SequenceEqual(widths), "Retain full measurements for restoration");
                     }
-                    int batteryWidth = 0;
-                    foreach (var pct in new[] { 9, 10, 99, 100 })
-                    {
-                        bar.SetItems(new List<Reading> { new Reading { Kind = "mouse", Pct = pct, Charging = pct == 10 } });
-                        int measured = bar.PrefixWidths[1];
-                        Check(batteryWidth == 0 || measured == batteryWidth, "Stable width for battery digits and charging");
-                        batteryWidth = measured;
-                    }
+                    var keyboard = new Reading { Kind = "keyboard", Pct = 64 };
+                    var phone = new Reading { Kind = "phone", Pct = 45 };
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    int pair = bar.PrefixWidths[2], first = bar.PrefixWidths[1];
+                    keyboard.Pct++;
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(bar.PrefixWidths[2] == pair, "Equal digit counts keep the device positions");
+                    keyboard.Charging = true;
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(bar.PrefixWidths[1] > first && bar.PrefixWidths[2] > pair, "Only a visible charging icon occupies space");
+                    keyboard.Pct = 100;
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(bar.PrefixWidths[1] > first, "Full battery label fits");
                 }
                 finally { bar.Destroy(); }
             }
@@ -259,6 +265,44 @@ namespace BatteryBar
         }
 
         const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        static void RadeonPower()
+        {
+            var apu = new AdlAdapterInfo { Name = "APU", Bus = 1, Present = 1 };
+            var rx = new AdlAdapterInfo { Name = "Radeon RX 560X", Pnp = "PCI-RX", Bus = 5, Index = 7, Exist = 1 };
+            var cards = new[] { apu, rx };
+            Check(SystemMonitor.MatchAdlAdapter(cards, "pci-rx", null) == 1, "Match the discrete adapter by Windows ID");
+            Check(SystemMonitor.MatchAdlAdapter(cards, null, rx.Name) == 1, "Match the displayed Radeon by name");
+            Check(SystemMonitor.MatchAdlAdapter(cards, null, null) < 0, "Avoid guessing between physical adapters");
+            var monitor = new SystemMonitor();
+            var type = typeof(SystemMonitor);
+            type.GetField("adlCtx", Hidden).SetValue(monitor, new IntPtr(1));
+            type.GetField("adlIndex", Hidden).SetValue(monitor, rx.Index);
+            int status = 0, raw = 3200, calls = 0;
+            AdlCurrentPowerFn read = delegate(IntPtr ctx, int adapter, int sensor, out int value)
+            {
+                Check(adapter == rx.Index && sensor == 0, "Overdrive request targets ASIC on the selected adapter");
+                calls++;
+                value = raw;
+                return status;
+            };
+            type.GetField("adlCurrentPower", Hidden).SetValue(monitor, read);
+            double watts;
+            Check(monitor.AdlPower(out watts) && watts == 12.5, "Legacy Radeon with no PMLog export, Q8 watts");
+            status = -8;
+            Check(!monitor.AdlPower(out watts) && watts == 0, "Ignore error even with a positive output");
+            Check(((string)type.GetField("gpuPowerWhy", Hidden).GetValue(monitor)).Contains("status -8"), "Driver status in diagnostics");
+            status = 0; raw = 0;
+            Check(!monitor.AdlPower(out watts), "No artificial watts from an empty reading");
+            AdlPmLogFn pm = delegate(IntPtr ctx, int adapter, IntPtr buffer)
+            {
+                System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 4 + 23 * 8, 1);
+                System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 8 + 23 * 8, 17);
+                return 0;
+            };
+            type.GetField("adlPmLog", Hidden).SetValue(monitor, pm);
+            Check(monitor.AdlPower(out watts) && watts == 17 && calls == 3, "PMLog succeeds without polling Overdrive");
+        }
+
         static void FreshnessAndScroll()
         {
             // Build only the UI model. Do not start pollers, install, or write user settings.
@@ -275,10 +319,29 @@ namespace BatteryBar
                 seen[key] = DateTime.UtcNow.AddSeconds(-10);
             }
             Check(app.Fresh().Single().Key == "mouse", "System and Bluetooth expiry");
+            Check(!Native.BluetoothLinkUp(0x00000008) && Native.BluetoothLinkUp(0x00000028)
+                && Native.BluetoothLinkUp(0x01000000), "Paired, Classic-connected and LE-connected link states");
+            var phone = new Reading { Key = "win:phone", Kind = "phone", Name = "Phone" };
+            var keyboard = new Reading { Key = "win:kb", Kind = "keyboard", Name = "Keyboard" };
+            foreach (var r in new[] { phone, keyboard })
+            {
+                latest[r.Key] = r;
+                settings.Names[r.Key] = r.Name;
+                seen[r.Key] = DateTime.UtcNow;
+            }
+            app.RemoveMissingWindowsDevices(new List<Reading> { keyboard });
+            Check(!latest.ContainsKey(phone.Key) && !seen.ContainsKey(phone.Key) && latest.ContainsKey(keyboard.Key)
+                && latest.ContainsKey("mouse") && settings.Names.ContainsKey(phone.Key), "Remove only absent Windows readings");
             for (int i = 0; i < 40; i++) settings.Names["device" + i] = "Device " + i;
             using (var form = new Flyout(app))
             {
                 var t = typeof(Flyout);
+                var rows = (System.Collections.IList)t.GetMethod("Rows", Hidden).Invoke(form, null);
+                Check(rows.Count == 42, "Flyout excludes the saved offline phone");
+                latest[phone.Key] = phone;
+                seen[phone.Key] = DateTime.UtcNow;
+                rows = (System.Collections.IList)t.GetMethod("Rows", Hidden).Invoke(form, null);
+                Check(rows.Count == 43, "Reconnected phone returns to the panel");
                 t.GetMethod("Relayout", Hidden).Invoke(form, null);
                 Check(Screen.PrimaryScreen.WorkingArea.Contains(form.Bounds), "Long panel outside working area");
                 var scroll = (VScrollBar)t.GetField("scroll", Hidden).GetValue(form);

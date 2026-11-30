@@ -28,11 +28,9 @@
 //            fallback is for AMD APUs whose D3DKMT temperature goes quiet
 //            (new in 1.2.18) — same fallback LibreHardwareMonitor uses,
 //            since some APUs expose GFX temp without edge temp. GPU power
-//            = NVML, else ADL PMLog board/ASIC power (watts), else D3DKMT
-//            Power/10. GPU clocks = NVML, else ADL PMLog sensors 1 (GPU)
-//            / 2 (VRAM). On AMD APUs D3DKMT's Power field is a fixed
-//            placeholder, so ADL is what makes the wattage move there
-//            (new in 1.2.10). Readings are simply omitted when no sensor
+//            = NVML, ADL PMLog board/ASIC power or ADL Overdrive 6 ASIC
+//            power. GPU clocks = NVML, else ADL PMLog sensors 1 (GPU)
+//            / 2 (VRAM). Readings are simply omitted when no sensor
 //            answers, exactly like TraySense's g_ok flag.
 //   Network = PDH \Network Interface(*)\Bytes Received/Sent per sec,
 //            summed over every interface except loopback (new in 1.2.5,
@@ -81,7 +79,7 @@ namespace BatteryBar
         // --- WMI (queried once) ---
         bool wmiTried;
         ulong vramTotal;
-        string gpuName, cpuVendor;
+        string gpuName, gpuPnpId, cpuVendor;
 
         // --- SSD temp (Windows drive handle, opened once) ---
         IntPtr diskHandle = IntPtr.Zero;
@@ -118,7 +116,7 @@ namespace BatteryBar
         NvmlPowerFn nvmlPower;
         NvmlClockFn nvmlClock;
 
-        // --- D3DKMT (GPU temp/power via the display driver) ---
+        // --- D3DKMT (GPU temperature via the display driver) ---
         bool kmtTried, kmtOk;
         uint kmtAdapter;
         string gpuTempWhy = "";
@@ -136,9 +134,14 @@ namespace BatteryBar
         AdlCreateFn adlCreate;
         AdlCountFn adlCount;
         AdlPmLogFn adlPmLog;
+        AdlCurrentPowerFn adlCurrentPower;
+        string adlInitWhy = "driver unavailable";
+        string adlAdapterName;
+        string gpuPowerWhy;
         readonly byte[] adlBuf = new byte[2052];
         // One ADL driver call per poll: power + both clocks share it.
         bool adlFresh;
+        int adlQueryStatus;
         int adlCachedIndex = -1;
 
         public List<Reading> Poll()
@@ -248,6 +251,7 @@ namespace BatteryBar
                     list.Add(Make("sys:gpupower", "GPU power", "gpupower", 0, "GPU " + (int)Math.Round(w) + "W", (int)Math.Round(w) + "W", null, true));
                     log.AppendLine("  gpu power: " + w.ToString("F0") + "W (" + gpuPowerSrc + ")");
                 }
+                else log.AppendLine("  gpu power: unavailable (" + gpuPowerWhy + ")");
                 uint mhz;
                 if (GpuClock(0, out mhz))
                 {
@@ -568,7 +572,7 @@ namespace BatteryBar
             wmiTried = true;
             try
             {
-                using (var s = new ManagementObjectSearcher("SELECT AdapterRAM, Name FROM Win32_VideoController"))
+                using (var s = new ManagementObjectSearcher("SELECT AdapterRAM, Name, PNPDeviceID FROM Win32_VideoController"))
                 foreach (ManagementObject o in s.Get())
                 {
                     try
@@ -577,7 +581,12 @@ namespace BatteryBar
                         if (ram != null)
                         {
                             ulong r = Convert.ToUInt64(ram);
-                            if (r > vramTotal) { vramTotal = r; gpuName = o["Name"] as string; }
+                            if (r > vramTotal)
+                            {
+                                vramTotal = r;
+                                gpuName = o["Name"] as string;
+                                gpuPnpId = o["PNPDeviceID"] as string;
+                            }
                         }
                     }
                     catch { }
@@ -1173,20 +1182,11 @@ namespace BatteryBar
                         if (watts > 0 && watts < 1000) { gpuPowerSrc = "NVML"; return true; }
                     }
                 }
-                // AMD: ADL PMLog board/ASIC power (watts), before D3DKMT.
-                double aw;
-                if (AdlPower(out aw)) { watts = aw; gpuPowerSrc = "ADL"; return true; }
-                // Last resort, like TraySense: D3DKMT Power is deciwatts.
-                SysNative.KmtPerf p;
-                if (KmtPerf(out p) && p.Power > 0 && p.Power <= 2000)
-                {
-                    watts = p.Power / 10.0;
-                    if (watts > 0 && watts < 1000) { gpuPowerSrc = "D3DKMT"; return true; }
-                    return false;
-                }
+                if (AdlInit()) return AdlPower(out watts);
+                gpuPowerWhy = "NVML: no reading; ADL: " + adlInitWhy;
                 return false;
             }
-            catch { return false; }
+            catch (Exception ex) { gpuPowerWhy = ex.GetType().Name; return false; }
         }
 
         bool GpuClock(int type, out uint mhz)
@@ -1207,12 +1207,7 @@ namespace BatteryBar
             catch { return false; }
         }
 
-        // ---------------- AMD GPU power / clocks (ADL PMLog) ----------------
-        // Same as TraySense's init_adl/adl_query/adl_power: ADL2 PMLog
-        // sensors 73 = board power, 23 = ASIC power (watts), 1 = GPU
-        // clock, 2 = VRAM clock (MHz). This is the source that actually
-        // moves on AMD APUs — D3DKMT's Power field returns a fixed
-        // placeholder there, which is why GPU power looked stuck at 2W.
+        // ---------------- AMD GPU power / clocks (ADL) ----------------
         static IntPtr AdlAlloc(int size)
         {
             try { return Marshal.AllocHGlobal(size > 0 ? size : 1); }
@@ -1230,33 +1225,50 @@ namespace BatteryBar
                 if (lib == IntPtr.Zero) return false;
                 adlCreate = GetProc<AdlCreateFn>(lib, "ADL2_Main_Control_Create");
                 adlCount = GetProc<AdlCountFn>(lib, "ADL2_Adapter_NumberOfAdapters_Get");
+                var info = GetProc<AdlInfoFn>(lib, "ADL2_Adapter_AdapterInfo_Get");
                 adlPmLog = GetProc<AdlPmLogFn>(lib, "ADL2_New_QueryPMLogData_Get");
-                if (adlCreate == null || adlCount == null || adlPmLog == null) return false;
+                adlCurrentPower = GetProc<AdlCurrentPowerFn>(lib, "ADL2_Overdrive6_CurrentPower_Get");
+                adlInitWhy = "adapter enumeration API missing";
+                if (adlCreate == null || adlCount == null || info == null) return false;
                 adlMalloc = new AdlMallocFn(AdlAlloc);
                 IntPtr ctx = IntPtr.Zero;
-                if (adlCreate(adlMalloc, 1, out ctx) != 0 || ctx == IntPtr.Zero) return false;
+                int status = adlCreate(adlMalloc, 1, out ctx);
+                if (status != 0 || ctx == IntPtr.Zero) { adlInitWhy = "create status " + status; return false; }
                 adlCtx = ctx;
                 int n = 0;
-                if (adlCount(adlCtx, ref n) != 0 || n <= 0) return false;
-                // First adapter that reports a power sensor (supported
-                // flag, value may still be 0 at idle), like TraySense.
-                for (int i = 0; i < n && i < 64; i++)
-                {
-                    if (AdlHasPowerSensor(i)) { adlIndex = i; return true; }
-                }
-                return false;
+                status = adlCount(adlCtx, ref n);
+                if (status != 0 || n <= 0 || n > 256) { adlInitWhy = "count " + n + ", status " + status; return false; }
+                var adapters = new AdlAdapterInfo[n];
+                int size = Marshal.SizeOf(typeof(AdlAdapterInfo));
+                for (int i = 0; i < n; i++) adapters[i].Size = size;
+                status = info(adlCtx, adapters, size * n);
+                if (status != 0) { adlInitWhy = "adapter info status " + status; return false; }
+                EnsureWmi();
+                int match = MatchAdlAdapter(adapters, gpuPnpId, gpuName);
+                if (match < 0) { adlInitWhy = "no matching adapter for " + (gpuName ?? "unknown GPU"); return false; }
+                adlIndex = adapters[match].Index;
+                adlAdapterName = adapters[match].Name;
+                return true;
             }
-            catch { return false; }
+            catch (Exception ex) { adlInitWhy = ex.GetType().Name; return false; }
         }
 
-        bool AdlHasPowerSensor(int index)
+        internal static int MatchAdlAdapter(AdlAdapterInfo[] adapters, string pnp, string name)
         {
-            if (!AdlQuery(index)) return false;
-            bool sup;
-            AdlSensor(73, out sup);
-            if (sup) return true;
-            AdlSensor(23, out sup);
-            return sup;
+            int match = -1;
+            bool ambiguous = false;
+            for (int i = 0; i < adapters.Length; i++)
+            {
+                var a = adapters[i];
+                if (a.Exist == 0 && a.Present == 0) continue;
+                if (!string.IsNullOrEmpty(pnp) && (string.Equals(a.Pnp, pnp, StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(a.Udid, pnp, StringComparison.OrdinalIgnoreCase))) return i;
+                if (!string.IsNullOrEmpty(name) && !string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase)) continue;
+                if (match < 0) match = i;
+                else if (a.Bus != adapters[match].Bus || a.Device != adapters[match].Device || a.Function != adapters[match].Function)
+                    ambiguous = true;
+            }
+            return ambiguous ? -1 : match;
         }
 
         bool AdlQuery(int index)
@@ -1264,7 +1276,7 @@ namespace BatteryBar
             if (adlCtx == IntPtr.Zero || adlPmLog == null) return false;
             // Reuse this poll's query: power and both clocks read the
             // same adapter, so one driver call serves all three.
-            if (adlFresh && adlCachedIndex == index) return true;
+            if (adlFresh && adlCachedIndex == index) return adlQueryStatus == 0;
             try
             {
                 Array.Clear(adlBuf, 0, adlBuf.Length);
@@ -1273,10 +1285,10 @@ namespace BatteryBar
                 GCHandle h = GCHandle.Alloc(adlBuf, GCHandleType.Pinned);
                 try
                 {
-                    if (adlPmLog(adlCtx, index, h.AddrOfPinnedObject()) != 0) return false;
+                    adlQueryStatus = adlPmLog(adlCtx, index, h.AddrOfPinnedObject());
                     adlFresh = true;
                     adlCachedIndex = index;
-                    return true;
+                    return adlQueryStatus == 0;
                 }
                 finally { h.Free(); }
             }
@@ -1290,23 +1302,37 @@ namespace BatteryBar
             return BitConverter.ToInt32(adlBuf, 8 + id * 8);
         }
 
-        bool AdlPowerAt(int index, out double watts)
+        internal bool AdlPower(out double watts)
         {
             watts = 0;
-            if (!AdlQuery(index)) return false;
-            bool sup;
-            int v = AdlSensor(73, out sup);
-            if (sup && v > 0) { watts = v; return watts > 0 && watts < 1000; }
-            v = AdlSensor(23, out sup);
-            if (sup && v > 0) { watts = v; return watts > 0 && watts < 1000; }
-            return false;
-        }
+            string pmWhy;
+            if (AdlQuery(adlIndex))
+            {
+                bool supported;
+                int v = AdlSensor(73, out supported);
+                if (supported && v > 0 && v < 1000) { watts = v; gpuPowerSrc = "ADL PMLog board"; return true; }
+                v = AdlSensor(23, out supported);
+                if (supported && v > 0 && v < 1000) { watts = v; gpuPowerSrc = "ADL PMLog ASIC"; return true; }
+                pmWhy = "no valid power sensor";
+            }
+            else pmWhy = adlPmLog == null ? "API missing" : "status " + adlQueryStatus;
 
-        bool AdlPower(out double watts)
-        {
-            watts = 0;
-            if (!AdlInit()) return false;
-            return AdlPowerAt(adlIndex, out watts);
+            string odWhy = "API missing";
+            if (adlCurrentPower != null)
+            {
+                // Overdrive 6 type 0 = ASIC total power, in watts with 8 fractional bits.
+                int raw;
+                int status = adlCurrentPower(adlCtx, adlIndex, 0, out raw);
+                if (status == 0 && raw > 0 && raw < 1000 * 256)
+                {
+                    watts = raw / 256.0;
+                    gpuPowerSrc = "ADL Overdrive 6 ASIC";
+                    return true;
+                }
+                odWhy = status == 0 ? "raw value " + raw : "status " + status;
+            }
+            gpuPowerWhy = adlAdapterName + " (ADL #" + adlIndex + "), PMLog: " + pmWhy + ", Overdrive 6: " + odWhy;
+            return false;
         }
 
         bool AdlClock(int sensor, out uint mhz)
@@ -1395,12 +1421,30 @@ namespace BatteryBar
     delegate int NvmlPowerFn(IntPtr device, ref uint powerMw);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int NvmlClockFn(IntPtr device, int clockType, ref uint clockMHz);
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate IntPtr AdlMallocFn(int size);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int AdlCreateFn(AdlMallocFn alloc, int enumConnected, out IntPtr context);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int AdlCountFn(IntPtr context, ref int count);
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    struct AdlAdapterInfo
+    {
+        public int Size, Index;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Udid;
+        public int Bus, Device, Function, Vendor;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Name;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Display;
+        public int Present, Exist;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string DriverPath;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string DriverPathExt;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 256)] public string Pnp;
+        public int DisplayIndex;
+    }
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int AdlInfoFn(IntPtr context, [In, Out] AdlAdapterInfo[] adapters, int size);
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    delegate int AdlCurrentPowerFn(IntPtr context, int adapterIndex, int powerType, out int value);
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     delegate int AdlPmLogFn(IntPtr context, int adapterIndex, IntPtr log);
 
@@ -1440,7 +1484,7 @@ namespace BatteryBar
 
         // D3DKMT (gdi32.dll): open the GPU adapter by LUID, then query
         // ADAPTERPERFDATA (type 62) for temperature (decidegrees C) and
-        // power (deciwatts). Same structs TraySense uses (kmt_perf).
+        // relative power (tenths of a percent).
         [StructLayout(LayoutKind.Sequential)]
         public struct KmtLuid { public uint LowPart; public int HighPart; }
         [StructLayout(LayoutKind.Sequential)]

@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.32
+# Taskbar Widget 1.2.33
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,12 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.33
+
+Trên Radeon, widget thử đọc công suất chip qua AMD Overdrive 6 khi PMLog thiếu số đo. Widget chọn card theo thông tin nhận dạng của Windows. Khi driver không cung cấp số watt hợp lệ, dòng `gpu power` trong `--dump` ghi lý do. Giá trị công suất tương đối của D3DKMT đã được bỏ khỏi phép đo watt.
+
+Widget kiểm tra trạng thái kết nối Bluetooth Classic và BLE. Sau lần quét thành công, thiết bị đã ngắt kết nối sẽ biến mất khỏi thanh và bảng thiết bị. Khi kết nối lại, thiết bị dùng lại cài đặt đã lưu. Dấu phân cách giữa hai thiết bị có khoảng đệm 6 px mỗi bên ở mức thu phóng 100%. Biểu tượng sạc chỉ chiếm chỗ khi đang sạc.
 
 ## Có gì mới trong 1.2.32
 

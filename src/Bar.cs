@@ -103,7 +103,7 @@ namespace BatteryBar
             {
                 fmt.FormatFlags |= StringFormatFlags.MeasureTrailingSpaces;
                 mg.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
-                float pad = 6 * s, gap = 4 * s, itemGap = 12 * s;
+                float pad = 6 * s, gap = 4 * s;
                 float iconH = settings.FontSize * 1.25f * s; // Bluetooth SVG icon height
 
                 // measure
@@ -116,11 +116,9 @@ namespace BatteryBar
                 if (empty) parts.Add(new object[] { "", false, "--", false, false });
                 foreach (var r in shown)
                     parts.Add(new object[] { r.Text != null ? "" : r.Kind, r.Charging && r.Text == null, r.Text ?? (r.Pct + (settings.PercentSign ? "%" : "")), r.Text != null, r.Alert > 0 });
-                float sepW = mg.MeasureString(" | ", textFont, 1000, fmt).Width;
-                float batteryTextWidth = shown.Count > 0 && shown[0].Text == null
-                    ? mg.MeasureString(settings.PercentSign ? "100%" : "100", textFont, 1000, fmt).Width : 0;
-                float boltWidth = batteryTextWidth > 0 ? mg.MeasureString("", boltFont, 1000, fmt).Width : 0;
                 float pipeW = mg.MeasureString("|", textFont, 1000, fmt).Width;
+                float separatorWidth = shown.Count > 0 && shown[0].Text == null
+                    ? pipeW + 12 * s : mg.MeasureString(" | ", textFont, 1000, fmt).Width + 12 * s;
                 PrefixWidths = new int[parts.Count + 1];
                 float w = pad;
                 var widths = new List<float[]>(); // glyph, glyphGap, bolt, label, rest
@@ -133,7 +131,7 @@ namespace BatteryBar
                     bool isIcon = !(bool)p[3] && ((string)p[0]).Length > 1;
                     float gw = isIcon ? iconH : mg.MeasureString((string)p[0], glyphFont, 1000, fmt).Width;
                     float ggap = gw <= 0 ? 0 : gap;
-                    float bw = (bool)p[1] ? boltWidth : 0;
+                    float bw = (bool)p[1] ? mg.MeasureString("", boltFont, 1000, fmt).Width : 0;
                     float lw = 0, tw;
                     if ((bool)p[3])
                     {
@@ -145,14 +143,8 @@ namespace BatteryBar
                         tw = mg.MeasureString(rest, textFont, 1000, fmt).Width;
                     }
                     else tw = mg.MeasureString((string)p[2], textFont, 1000, fmt).Width;
-                    if (isIcon)
-                    {
-                        // Reserve the same width for every battery level and charge
-                        // state so a digit or a bolt cannot move the next device.
-                        tw = Math.Max(tw, batteryTextWidth + boltWidth - bw);
-                    }
                     widths.Add(new[] { gw, ggap, bw, lw, tw });
-                    if (widths.Count > 1) w += sepW + itemGap;
+                    if (widths.Count > 1) w += separatorWidth;
                     w += gw + ggap + bw + lw + tw;
                     PrefixWidths[widths.Count] = (int)Math.Ceiling(w + pad);
                 }
@@ -204,8 +196,8 @@ namespace BatteryBar
                             // The pipe sits in the middle of the gap:
                             // drawing " | " as one string glued it to the
                             // left item (6px before it, 17px after it).
-                            g.DrawString("|", textFont, brush, x + (sepW + itemGap - pipeW) / 2, (height - textH) / 2f, fmt);
-                            x += sepW + itemGap;
+                            g.DrawString("|", textFont, brush, x + (separatorWidth - pipeW) / 2, (height - textH) / 2f, fmt);
+                            x += separatorWidth;
                         }
                     }
                     Push(bmp);

@@ -258,10 +258,10 @@ namespace BatteryBar
 
         // ---- SetupAPI ----
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr enumerator, IntPtr hwnd, int flags);
-        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, EntryPoint = "SetupDiGetClassDevsW")] static extern IntPtr SetupDiGetAllDevs(IntPtr g, IntPtr enumerator, IntPtr hwnd, int flags);
+        [DllImport("setupapi.dll", CharSet = CharSet.Unicode, EntryPoint = "SetupDiGetClassDevsW", SetLastError = true)] static extern IntPtr SetupDiGetAllDevs(IntPtr g, IntPtr enumerator, IntPtr hwnd, int flags);
         [DllImport("setupapi.dll")] static extern bool SetupDiEnumDeviceInterfaces(IntPtr set, IntPtr info, ref Guid g, int idx, ref SP_DEVICE_INTERFACE_DATA d);
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr set, ref SP_DEVICE_INTERFACE_DATA d, IntPtr detail, int size, out int req, IntPtr info);
-        [DllImport("setupapi.dll")] static extern bool SetupDiEnumDeviceInfo(IntPtr set, int idx, ref SP_DEVINFO_DATA d);
+        [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiEnumDeviceInfo(IntPtr set, int idx, ref SP_DEVINFO_DATA d);
         [DllImport("setupapi.dll", CharSet = CharSet.Unicode)] static extern bool SetupDiGetDevicePropertyW(IntPtr set, ref SP_DEVINFO_DATA d, ref DEVPROPKEY key, out uint type, byte[] buf, int size, out int req, int flags);
         [DllImport("setupapi.dll")] static extern bool SetupDiDestroyDeviceInfoList(IntPtr set);
 
@@ -289,46 +289,64 @@ namespace BatteryBar
         }
 
         static DEVPROPKEY KeyBattery = new DEVPROPKEY("104EA319-6EE2-4701-BD47-8DDBF425BBE5", 2);
+        static DEVPROPKEY KeyBluetoothFlags = new DEVPROPKEY("2BD67D8B-8BEB-48D5-87E0-6CDA3428040A", 3);
         static DEVPROPKEY KeyConnected = new DEVPROPKEY("83DA6326-97A6-4088-9453-A1923F573B29", 15);
         static DEVPROPKEY KeyFriendly = new DEVPROPKEY("A45C254E-DF1C-4EFD-8020-67D146A850E0", 14);
         static DEVPROPKEY KeyName = new DEVPROPKEY("B725F130-47EF-101A-A5F1-02608C9EEBAC", 10);
         static DEVPROPKEY KeyContainer = new DEVPROPKEY("8C7ED206-3F8A-4827-B3AB-AE9E1FAEFC6C", 2);
 
-        public class PropDev { public string Name, Container; public int Battery; }
+        public class PropDev { public string Name, Container; public int Battery; public bool NodeDisconnected; }
 
         // Devices Windows itself knows a battery level for (Bluetooth headsets, mice, keyboards, pads).
-        // Only devices whose container is connected (or that do not say) are returned.
+        // Battery service nodes can remain present after disconnect. The radio
+        // reports Classic/LE link flags on another node in the same container.
+        internal static bool BluetoothLinkUp(uint flags)
+        {
+            return (flags & (0x20u | 0x01000000u)) != 0; // BDIF_CONNECTED | BDIF_LE_CONNECTED
+        }
+
         public static List<PropDev> WindowsBatteryDevices()
         {
             var res = new List<PropDev>();
             var connected = new Dictionary<string, bool>();
             IntPtr set = SetupDiGetAllDevs(IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 0x6); // PRESENT | ALLCLASSES
-            if (set == new IntPtr(-1)) return res;
+            if (set == new IntPtr(-1)) throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
             try
             {
                 var d = new SP_DEVINFO_DATA();
                 d.cbSize = Marshal.SizeOf(d);
                 for (int i = 0; SetupDiEnumDeviceInfo(set, i, ref d); i++)
                 {
+                    byte[] flags = Prop(set, ref d, KeyBluetoothFlags);
+                    byte[] b = Prop(set, ref d, KeyBattery);
+                    if (flags == null && b == null) continue;
                     string container = PropGuid(set, ref d, KeyContainer);
-                    byte[] c = Prop(set, ref d, KeyConnected);
-                    if (container != null && c != null && c.Length > 0)
+                    bool? linkUp = flags != null && flags.Length == sizeof(uint)
+                        ? (bool?)BluetoothLinkUp(BitConverter.ToUInt32(flags, 0)) : null;
+                    if (container != null && linkUp.HasValue)
                     {
                         bool was;
                         connected.TryGetValue(container, out was);
-                        connected[container] = was || c[0] != 0;
+                        connected[container] = was || linkUp.Value;
                     }
-                    byte[] b = Prop(set, ref d, KeyBattery);
                     if (b == null || b.Length < 1) continue;
                     var p = new PropDev();
+                    byte[] nodeConnected = Prop(set, ref d, KeyConnected);
+                    p.NodeDisconnected = linkUp.HasValue ? !linkUp.Value
+                        : nodeConnected != null && nodeConnected.Length == 1 && nodeConnected[0] == 0;
                     p.Battery = b[0];
                     p.Container = container;
                     p.Name = PropString(set, ref d, KeyFriendly) ?? PropString(set, ref d, KeyName);
                     res.Add(p);
                 }
+                int error = Marshal.GetLastWin32Error();
+                if (error != 259) throw new System.ComponentModel.Win32Exception(error); // ERROR_NO_MORE_ITEMS
             }
             finally { SetupDiDestroyDeviceInfoList(set); }
-            res.RemoveAll(p => { bool on; return p.Container != null && connected.TryGetValue(p.Container, out on) && !on; });
+            res.RemoveAll(p => {
+                bool on;
+                return p.Container != null && connected.TryGetValue(p.Container, out on) ? !on : p.NodeDisconnected;
+            });
             return res;
         }
 
