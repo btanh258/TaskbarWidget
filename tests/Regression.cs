@@ -27,9 +27,10 @@ namespace BatteryBar
                 RenderPartialStrip();
                 Temperatures();
                 NetworkCounters();
+                GpuSamples();
                 FreshnessAndScroll();
                 TaskDefinition();
-                Console.WriteLine("PASS: default and saved layouts, taskbar layout, SSD descriptors, network counters, expiry, scrolling, and startup task definition");
+                Console.WriteLine("PASS: default and saved layouts, taskbar layout, SSD descriptors, GPU and network counters, expiry, scrolling, and startup task definition");
                 return 0;
             }
             catch (Exception e) { Console.Error.WriteLine(e); return 1; }
@@ -151,6 +152,36 @@ namespace BatteryBar
             Check(SystemMonitor.TryTemperatureDescriptor(descriptor, 40, out temp) && temp == 63, "Incomplete final entry");
             Check(!SystemMonitor.TryTemperatureDescriptor(descriptor, 24, out temp), "Missing entries");
             Check(!SystemMonitor.TryTemperatureDescriptor(descriptor, 57, out temp), "Invalid returned length");
+        }
+
+        static InstanceDataCollection EngineSamples(string[] names, params int[] values)
+        {
+            // The public constructor lets this fixture run on machines without GPU counters.
+#pragma warning disable 618
+            var samples = new InstanceDataCollection("Utilization Percentage");
+#pragma warning restore 618
+            for (int i = 0; i < names.Length; i++)
+            {
+                var sample = new CounterSample(values[i], 0, 1, 1, 1, 1, PerformanceCounterType.NumberOfItems32);
+                ((System.Collections.IDictionary)samples).Add(names[i], new InstanceData(names[i], sample));
+            }
+            return samples;
+        }
+
+        static void GpuSamples()
+        {
+            const string a = "luid_0x00000000_0x00000001", b = "luid_0x00000000_0x00000002";
+            string[] names = { "pid_1_" + a + "_phys_0_eng_0", "pid_2_" + a + "_phys_0_eng_0",
+                "pid_1_" + a + "_phys_0_eng_1", "pid_1_" + b + "_phys_0_eng_0" };
+            var baseline = EngineSamples(names, 1, 1, 1, 1);
+            string adapter;
+            Check(SystemMonitor.BusiestEngine(null, baseline, out adapter) == 0 && adapter != null, "GPU warm-up");
+            var current = EngineSamples(names, 30, 40, 65, 60);
+            Check(SystemMonitor.BusiestEngine(baseline, current, out adapter) == 70 && adapter == a, "GPU process sum per adapter and engine");
+            Check(SystemMonitor.BusiestEngine(baseline, EngineSamples(names, 60, 60, 5, 90), out adapter) == 100, "GPU clamp");
+            var changed = EngineSamples(new[] { names[3], "pid_3_" + a + "_phys_0_eng_1" }, 75, 99);
+            Check(SystemMonitor.BusiestEngine(current, changed, out adapter) == 75 && adapter == b, "New and removed GPU instances");
+            Check(SystemMonitor.BusiestEngine(changed, EngineSamples(new string[0]), out adapter) == -1, "Unavailable GPU");
         }
 
         static void NetworkCounters()

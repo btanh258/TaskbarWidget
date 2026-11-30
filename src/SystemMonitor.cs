@@ -63,7 +63,9 @@ namespace BatteryBar
         bool havePrevCpu;
 
         // --- PDH via PerformanceCounter (cached, first sample is always 0) ---
-        readonly Dictionary<string, PerformanceCounter> gpuCounters = new Dictionary<string, PerformanceCounter>();
+        readonly PerformanceCounterCategory gpuEngines = new PerformanceCounterCategory("GPU Engine");
+        InstanceDataCollection previousGpuSamples;
+        DateTime gpuRetryAfter;
         readonly Dictionary<string, PerformanceCounter> vramCounters = new Dictionary<string, PerformanceCounter>();
         readonly List<PerformanceCounter> thermCounters = new List<PerformanceCounter>();
         PerformanceCounter diskCounter;
@@ -399,7 +401,6 @@ namespace BatteryBar
                     primedNetwork.IntersectWith(active);
                 }
                 catch { }
-                Rebuild(gpuCounters, "GPU Engine", "Utilization Percentage");
                 Rebuild(vramCounters, "GPU Adapter Memory", "Dedicated Usage");
                 if (thermCounters.Count == 0)
                     try
@@ -456,36 +457,58 @@ namespace BatteryBar
 
         double GpuPct()
         {
+            if (DateTime.UtcNow < gpuRetryAfter) return -1;
             try
             {
-                RefreshCounters();
-                if (gpuCounters.Count == 0) return -1;
-                var byLuid = new Dictionary<string, Dictionary<int, double>>();
-                foreach (var kv in gpuCounters)
-                {
-                    int e = kv.Key.IndexOf("_eng_", StringComparison.OrdinalIgnoreCase);
-                    if (e < 0) continue;
-                    int eng;
-                    if (!int.TryParse(kv.Key.Substring(e + 5).Split('_')[0], out eng)) continue;
-                    float v;
-                    try { v = kv.Value.NextValue(); } catch { continue; }
-                    string luid = LuidOf(kv.Key) ?? "";
-                    Dictionary<int, double> d;
-                    if (!byLuid.TryGetValue(luid, out d)) byLuid[luid] = d = new Dictionary<int, double>();
-                    double cur;
-                    d.TryGetValue(eng, out cur);
-                    d[eng] = cur + v;
-                }
-                double best = -1;
-                string bestLuid = null;
-                foreach (var kv in byLuid)
-                    foreach (double v in kv.Value.Values)
-                        if (v > best) { best = v; bestLuid = kv.Key; }
-                if (best < 0) return -1;
-                if (bestLuid != null && bestLuid.Length > 0) chosenLuid = bestLuid;
-                return best > 100 ? 100 : best;
+                var current = gpuEngines.ReadCategory()["Utilization Percentage"];
+                if (current == null) throw new InvalidOperationException("GPU utilization counter unavailable");
+                string luid;
+                double value = BusiestEngine(previousGpuSamples, current, out luid);
+                previousGpuSamples = current;
+                if (!string.IsNullOrEmpty(luid)) chosenLuid = luid;
+                return value;
             }
-            catch { return -1; }
+            catch
+            {
+                previousGpuSamples = null;
+                gpuRetryAfter = DateTime.UtcNow.AddSeconds(30);
+                return -1;
+            }
+        }
+
+        internal static double BusiestEngine(InstanceDataCollection previous, InstanceDataCollection current, out string adapter)
+        {
+            adapter = null;
+            double best = -1;
+            var byLuid = new Dictionary<string, Dictionary<int, double>>();
+            foreach (InstanceData item in current.Values)
+            {
+                string name = item.InstanceName;
+                int e = name.IndexOf("_eng_", StringComparison.OrdinalIgnoreCase);
+                if (e < 0) continue;
+                int start = e + 5, end = name.IndexOf('_', start);
+                int engine;
+                if (!int.TryParse(name.Substring(start, (end < 0 ? name.Length : end) - start), out engine)) continue;
+
+                // A new instance has no delta yet. It still identifies its adapter
+                // on the first poll, which the temperature probe needs immediately.
+                float load = 0;
+                if (previous != null && previous.Contains(name))
+                {
+                    var before = previous[name].Sample;
+                    if (before.CounterType == item.Sample.CounterType && item.Sample.RawValue >= before.RawValue)
+                        load = CounterSample.Calculate(before, item.Sample);
+                }
+                string luid = LuidOf(name) ?? "";
+                Dictionary<int, double> engines;
+                if (!byLuid.TryGetValue(luid, out engines)) byLuid[luid] = engines = new Dictionary<int, double>();
+                double sum;
+                engines.TryGetValue(engine, out sum);
+                sum += load;
+                engines[engine] = sum;
+                if (sum > best) { best = sum; adapter = luid; }
+            }
+            return Math.Min(best, 100);
         }
 
         bool Vram(out double usedGb, out double pct)
