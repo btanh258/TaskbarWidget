@@ -252,18 +252,6 @@ namespace BatteryBar
                 LightTaskbar() != lastLight || tb.Bottom - tb.Top != height)) Render();
         }
 
-        // Right edge of the tray area, taskbar-relative: the anchor for
-        // strips sitting on the tray side.
-        public int TrayLeft()
-        {
-            Native.RECT tb, n;
-            Native.GetWindowRect(Taskbar, out tb);
-            IntPtr notify = Native.FindWindowEx(Taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
-            if (notify != IntPtr.Zero && Native.GetWindowRect(notify, out n) && n.Right > n.Left)
-                return n.Left - tb.Left;
-            return (tb.Right - tb.Left) - (int)(300 * Scale());
-        }
-
         protected override void WndProc(ref Message m)
         {
             switch (m.Msg)

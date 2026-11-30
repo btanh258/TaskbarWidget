@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Drawing;
+using System.Diagnostics;
 using System.Windows.Automation;
 
 namespace BatteryBar
@@ -11,13 +12,15 @@ namespace BatteryBar
     {
         public readonly IntPtr Taskbar;
         public readonly Native.RECT Bounds;
+        public readonly int TrayLeft;
         readonly List<Rectangle> occupied;
         public readonly DateTime Measured = DateTime.UtcNow;
 
-        TaskbarSpace(IntPtr taskbar, Native.RECT bounds, List<Rectangle> buttons)
+        TaskbarSpace(IntPtr taskbar, Native.RECT bounds, int trayLeft, List<Rectangle> buttons)
         {
             Taskbar = taskbar;
             Bounds = bounds;
+            TrayLeft = trayLeft;
             occupied = buttons;
         }
 
@@ -45,7 +48,42 @@ namespace BatteryBar
                 }
             }
             buttons.Sort((a, b) => a.Left.CompareTo(b.Left));
-            return new TaskbarSpace(taskbar, bounds, buttons);
+            Native.RECT trayBounds;
+            IntPtr tray = Native.FindWindowEx(taskbar, IntPtr.Zero, "TrayNotifyWnd", null);
+            int edge = Native.GetWindowRect(tray, out trayBounds) && trayBounds.Right > trayBounds.Left
+                ? trayBounds.Left - bounds.Left : bounds.Right - bounds.Left - (int)(300 * Math.Max(96u, Native.GetDpiForWindow(taskbar)) / 96f);
+            return FromButtons(taskbar, bounds, edge, buttons);
+        }
+
+        internal static TaskbarSpace FromButtons(IntPtr taskbar, Native.RECT bounds, int tray, List<Rectangle> buttons)
+        {
+            // Start/Search can temporarily expose an empty or tray-only accessibility tree.
+            if (!buttons.Exists(r => r.Right > 0 && r.Left < tray && r.Right <= tray)) return null;
+            return new TaskbarSpace(taskbar, bounds, tray, buttons);
+        }
+
+        internal bool CanReuse(IntPtr taskbar, Native.RECT bounds, DateTime now, Func<bool> shellMenuOpen)
+        {
+            return taskbar == Taskbar && bounds.Equals(Bounds) &&
+                (now - Measured < TimeSpan.FromSeconds(5) || shellMenuOpen());
+        }
+
+        internal static bool ShellMenuOpen()
+        {
+            int pid;
+            Native.GetWindowThreadProcessId(Native.GetForegroundWindow(), out pid);
+            if (pid == 0) return false;
+            try
+            {
+                using (var process = Process.GetProcessById(pid))
+                {
+                    string name = process.ProcessName;
+                    return name == "StartMenuExperienceHost" || name == "SearchHost" || name == "SearchApp" || name == "SearchUI";
+                }
+            }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (System.ComponentModel.Win32Exception) { return false; }
         }
 
         internal struct Layout
@@ -53,11 +91,9 @@ namespace BatteryBar
             public int BtX, SysX, BtCount, SysCount;
         }
 
-        public Layout Place(int tray, int offset, int gap, int[] bt, bool btLeft, int[] sys, bool sysLeft)
+        public Layout Place(int offset, int gap, int[] bt, bool btLeft, int[] sys, bool sysLeft)
         {
-            if (!occupied.Exists(r => r.Right > 0 && r.Left < tray && r.Right <= tray))
-                return new Layout();
-            return FitItems(occupied, tray, offset, gap, bt, btLeft, sys, sysLeft);
+            return FitItems(occupied, TrayLeft, offset, gap, bt, btLeft, sys, sysLeft);
         }
 
         internal static Layout FitItems(List<Rectangle> occupied, int tray, int offset, int gap,

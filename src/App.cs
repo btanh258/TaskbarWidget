@@ -13,7 +13,7 @@ namespace BatteryBar
 {
     static class Program
     {
-        public const string Version = "1.2.28";
+        public const string Version = "1.2.29";
         public const string Repo = "https://github.com/btanh258/TaskbarWidget";
         const string MutexName = "TaskbarWidget.Single";
         public const string ShowEvent = "TaskbarWidget.ShowSettings";
@@ -667,13 +667,13 @@ namespace BatteryBar
             if (bar == null) { overflowIcon.Visible = false; return; }
             Native.RECT tb;
             var layout = new TaskbarSpace.Layout();
-            if (taskbarSpace != null && taskbarSpace.Taskbar == bar.Taskbar && Native.GetWindowRect(bar.Taskbar, out tb)
-                && tb.Equals(taskbarSpace.Bounds) && DateTime.UtcNow - taskbarSpace.Measured < TimeSpan.FromSeconds(5))
+            if (taskbarSpace != null && Native.GetWindowRect(bar.Taskbar, out tb)
+                && taskbarSpace.CanReuse(bar.Taskbar, tb, DateTime.UtcNow, TaskbarSpace.ShellMenuOpen))
             {
                 float scale = Scale();
-                int tray = bar.TrayLeft();
+                int tray = taskbarSpace.TrayLeft;
                 int offset = (int)Math.Max(0, Math.Min(tray, Settings.Offset * scale));
-                layout = taskbarSpace.Place(tray, offset, (int)Math.Ceiling(6 * scale),
+                layout = taskbarSpace.Place(offset, (int)Math.Ceiling(6 * scale),
                     btBar == null ? Bar.EmptyWidths : btBar.PrefixWidths, Settings.BtLeft, sysBar == null ? Bar.EmptyWidths : sysBar.PrefixWidths, Settings.SysLeft);
             }
             if (btBar != null) btBar.Place(layout.BtCount > 0 ? layout.BtX : -1, layout.BtCount);
@@ -690,7 +690,12 @@ namespace BatteryBar
                 TaskbarSpace space = null;
                 try { space = TaskbarSpace.Measure(tb); }
                 catch (Exception) { } // Explorer may disappear during a scan
-                UiBeginInvoke(delegate { measuring = false; taskbarSpace = space; LayoutBars(); });
+                UiBeginInvoke(delegate
+                {
+                    measuring = false;
+                    if (space != null) taskbarSpace = space;
+                    LayoutBars();
+                });
             });
         }
 

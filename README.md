@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.28
+# Taskbar Widget 1.2.29
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.29
+
+Widget giữ bố cục gần nhất khi mở Start hoặc Windows Search và Explorer tạm ngừng cung cấp vị trí các nút taskbar.
 
 ## Có gì mới trong 1.2.28
 

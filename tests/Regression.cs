@@ -23,6 +23,7 @@ namespace BatteryBar
             {
                 DefaultLayout();
                 Layout();
+                StartMenuLayout();
                 RenderPartialStrip();
                 Temperatures();
                 NetworkCounters();
@@ -93,6 +94,22 @@ namespace BatteryBar
                     }
                 if (pos.All(x => x >= 0)) Check(pos[0] + widths[0] + gap <= pos[1] || pos[1] + widths[1] + gap <= pos[0], "Strip collision");
             }
+        }
+
+        static void StartMenuLayout()
+        {
+            var hwnd = new IntPtr(1);
+            var bounds = new Native.RECT { Right = 1000, Bottom = 48 };
+            var buttons = new List<Rectangle> { new Rectangle(800, 0, 200, 1) };
+            Check(TaskbarSpace.FromButtons(hwnd, bounds, 800, buttons) == null, "Ignore tray-only measurement");
+            buttons.Insert(0, new Rectangle(300, 0, 100, 1));
+            var space = TaskbarSpace.FromButtons(hwnd, bounds, 800, buttons);
+            var later = space.Measured.AddMinutes(2);
+            Check(space.CanReuse(hwnd, bounds, later, () => true), "Keep layout while Start is open");
+            Check(!space.CanReuse(hwnd, bounds, later, () => false), "Expire stale geometry outside Start");
+            Check(!space.CanReuse(new IntPtr(2), bounds, later, () => true), "Explorer replaced taskbar");
+            bounds.Right++;
+            Check(!space.CanReuse(hwnd, bounds, later, () => true), "Taskbar resized while Start was open");
         }
 
         static void RenderPartialStrip()
