@@ -48,16 +48,47 @@ namespace BatteryBar
             return new TaskbarSpace(taskbar, bounds, buttons);
         }
 
-        public int[] Place(int tray, int offset, int gap, int bt, bool btLeft, int sys, bool sysLeft)
+        internal struct Layout
         {
-            // No reliable app-button geometry yet. Let the notification icon
-            // provide access until Explorer publishes its accessible tree.
-            if (!occupied.Exists(r => r.Right > 0 && r.Left < tray && r.Right <= tray))
-                return new[] { -1, -1 };
-            return Fit(occupied, tray, offset, gap, bt, btLeft, sys, sysLeft);
+            public int BtX, SysX, BtCount, SysCount;
         }
 
-        internal static int[] Fit(List<Rectangle> occupied, int tray, int offset, int gap, int bt, bool btLeft, int sys, bool sysLeft)
+        public Layout Place(int tray, int offset, int gap, int[] bt, bool btLeft, int[] sys, bool sysLeft)
+        {
+            if (!occupied.Exists(r => r.Right > 0 && r.Left < tray && r.Right <= tray))
+                return new Layout();
+            return FitItems(occupied, tray, offset, gap, bt, btLeft, sys, sysLeft);
+        }
+
+        internal static Layout FitItems(List<Rectangle> occupied, int tray, int offset, int gap,
+            int[] bt, bool btLeft, int[] sys, bool sysLeft)
+        {
+            var free = FreeSlots(occupied, tray, gap);
+            // Widths increase with the number of complete items. Discard counts that
+            // could not fit even if the other cluster were absent.
+            int maxWidth = 0;
+            foreach (var slot in free) maxWidth = Math.Max(maxWidth, slot.Width);
+            int maxBt = Array.FindLastIndex(bt, width => width <= maxWidth);
+            int maxSys = Array.FindLastIndex(sys, width => width <= maxWidth);
+            for (int total = maxBt + maxSys; total > 0; total--)
+            {
+                Layout best = new Layout();
+                for (int devices = Math.Min(maxBt, total); devices >= Math.Max(0, total - maxSys); devices--)
+                {
+                    int metrics = total - devices;
+                    var pos = FitSlots(free, tray, offset, gap, bt[devices], btLeft, sys[metrics], sysLeft);
+                    if ((devices > 0 && pos[0] < 0) || (metrics > 0 && pos[1] < 0)) continue;
+                    var fit = new Layout { BtX = pos[0], SysX = pos[1], BtCount = devices, SysCount = metrics };
+                    // At equal item counts prefer showing something from both clusters.
+                    if (devices > 0 && metrics > 0) return fit;
+                    if (best.BtCount + best.SysCount == 0) best = fit;
+                }
+                if (best.BtCount + best.SysCount > 0) return best;
+            }
+            return new Layout();
+        }
+
+        internal static List<Rectangle> FreeSlots(List<Rectangle> occupied, int tray, int gap)
         {
             var free = new List<Rectangle>();
             int edge = 0;
@@ -69,6 +100,11 @@ namespace BatteryBar
             }
             if (tray > edge) free.Add(new Rectangle(edge, 0, tray - edge, 1));
 
+            return free;
+        }
+
+        internal static int[] FitSlots(List<Rectangle> free, int tray, int offset, int gap, int bt, bool btLeft, int sys, bool sysLeft)
+        {
             var widths = new[] { bt, sys };
             var left = new[] { btLeft, sysLeft };
             int[] best = { -1, -1 };

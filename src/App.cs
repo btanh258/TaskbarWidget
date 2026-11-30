@@ -13,7 +13,7 @@ namespace BatteryBar
 {
     static class Program
     {
-        public const string Version = "1.2.27";
+        public const string Version = "1.2.28";
         public const string Repo = "https://github.com/btanh258/TaskbarWidget";
         const string MutexName = "TaskbarWidget.Single";
         public const string ShowEvent = "TaskbarWidget.ShowSettings";
@@ -666,19 +666,19 @@ namespace BatteryBar
             Bar bar = btBar ?? sysBar;
             if (bar == null) { overflowIcon.Visible = false; return; }
             Native.RECT tb;
-            int[] pos = { -1, -1 };
+            var layout = new TaskbarSpace.Layout();
             if (taskbarSpace != null && taskbarSpace.Taskbar == bar.Taskbar && Native.GetWindowRect(bar.Taskbar, out tb)
                 && tb.Equals(taskbarSpace.Bounds) && DateTime.UtcNow - taskbarSpace.Measured < TimeSpan.FromSeconds(5))
             {
                 float scale = Scale();
                 int tray = bar.TrayLeft();
                 int offset = (int)Math.Max(0, Math.Min(tray, Settings.Offset * scale));
-                pos = taskbarSpace.Place(tray, offset, (int)Math.Ceiling(6 * scale),
-                    btBar == null ? 0 : btBar.Width, Settings.BtLeft, sysBar == null ? 0 : sysBar.Width, Settings.SysLeft);
+                layout = taskbarSpace.Place(tray, offset, (int)Math.Ceiling(6 * scale),
+                    btBar == null ? Bar.EmptyWidths : btBar.PrefixWidths, Settings.BtLeft, sysBar == null ? Bar.EmptyWidths : sysBar.PrefixWidths, Settings.SysLeft);
             }
-            if (btBar != null) btBar.Place(pos[0]);
-            if (sysBar != null) sysBar.Place(pos[1]);
-            overflowIcon.Visible = (btBar != null && pos[0] < 0) || (sysBar != null && pos[1] < 0);
+            if (btBar != null) btBar.Place(layout.BtCount > 0 ? layout.BtX : -1, layout.BtCount);
+            if (sysBar != null) sysBar.Place(layout.SysCount > 0 ? layout.SysX : -1, layout.SysCount);
+            overflowIcon.Visible = layout.BtCount + layout.SysCount == 0;
         }
 
         void MeasureButtons(IntPtr tb)

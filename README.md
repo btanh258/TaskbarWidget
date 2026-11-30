@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.27
+# Taskbar Widget 1.2.28
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.28
+
+Khi taskbar chật, widget ẩn dần các mục cuối của từng cụm Bluetooth và System. Khi có thêm chỗ, các mục tự hiện lại theo thứ tự cũ. Bấm chuột phải vào cụm còn hiện để xem đầy đủ trong panel. Khi cả hai cụm đều hết chỗ, mở panel từ biểu tượng trong khay thông báo.
 
 ## Có gì mới trong 1.2.27
 

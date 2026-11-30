@@ -24,10 +24,14 @@ namespace BatteryBar
         DateTime lastZ = DateTime.MinValue;
         static string iconFont;
 
-        public int Width { get { return width; } }
+        // Entry n is the exact drawn width of the first n items, including separators.
+        public static readonly int[] EmptyWidths = { 0 };
+        public int[] PrefixWidths { get; private set; }
+        int visibleCount;
 
         public Bar(IntPtr taskbar, Settings s)
         {
+            PrefixWidths = EmptyWidths;
             Taskbar = taskbar;
             settings = s;
             var cp = new CreateParams();
@@ -114,6 +118,7 @@ namespace BatteryBar
                     parts.Add(new object[] { r.Text != null ? "" : r.Kind, r.Charging && r.Text == null, r.Text ?? (r.Pct + (settings.PercentSign ? "%" : "")), r.Text != null, r.Alert > 0 });
                 float sepW = mg.MeasureString(" | ", textFont, 1000, fmt).Width;
                 float pipeW = mg.MeasureString("|", textFont, 1000, fmt).Width;
+                PrefixWidths = new int[parts.Count + 1];
                 float w = pad;
                 var widths = new List<float[]>(); // glyph, glyphGap, bolt, label, rest
                 foreach (var p in parts)
@@ -138,11 +143,13 @@ namespace BatteryBar
                     }
                     else tw = mg.MeasureString((string)p[2], textFont, 1000, fmt).Width;
                     widths.Add(new[] { gw, ggap, bw, lw, tw });
-                    w += gw + ggap + bw + lw + tw + itemGap;
+                    if (widths.Count > 1) w += sepW + itemGap;
+                    w += gw + ggap + bw + lw + tw;
+                    PrefixWidths[widths.Count] = (int)Math.Ceiling(w + pad);
                 }
-                if (parts.Count > 1) w += (parts.Count - 1) * sepW;
-                w = w - itemGap + pad;
-                width = Math.Max(1, (int)Math.Ceiling(w));
+                int count = Math.Min(visibleCount, parts.Count);
+                if (count == 0) return;
+                width = PrefixWidths[count];
 
                 using (var bmp = new Bitmap(width, height, PixelFormat.Format32bppArgb))
                 using (var g = Graphics.FromImage(bmp))
@@ -153,7 +160,7 @@ namespace BatteryBar
                     g.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                     float x = pad;
                     float textH = textFont.GetHeight(g), glyphH = glyphFont.GetHeight(g), boltH = boltFont.GetHeight(g);
-                    for (int i = 0; i < parts.Count; i++)
+                    for (int i = 0; i < count; i++)
                     {
                         var p = parts[i]; var wd = widths[i];
                         if (!(bool)p[3] && ((string)p[0]).Length > 1)
@@ -183,7 +190,7 @@ namespace BatteryBar
                             g.DrawString((string)p[2], textFont, (bool)p[4] ? warnBrush : brush, x, (height - textH) / 2f, fmt);
                             x += wd[4];
                         }
-                        if (i < parts.Count - 1)
+                        if (i < count - 1)
                         {
                             // The pipe sits in the middle of the gap:
                             // drawing " | " as one string glued it to the
@@ -214,14 +221,20 @@ namespace BatteryBar
             Native.ReleaseDC(IntPtr.Zero, screen);
         }
 
-        public void Place(int x)
+        public void Place(int x, int count)
         {
             if (Handle == IntPtr.Zero) return;
             if (x < 0)
             {
                 if (Placed) Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0097); // HIDE, no activate/move/size/z-order
+                visibleCount = 0;
                 Placed = false;
                 return;
+            }
+            if (visibleCount != count)
+            {
+                visibleCount = count;
+                Render();
             }
             if (!Placed || x != lastX || DateTime.UtcNow - lastZ > TimeSpan.FromSeconds(3))
             {

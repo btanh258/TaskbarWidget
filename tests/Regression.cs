@@ -23,6 +23,7 @@ namespace BatteryBar
             {
                 DefaultLayout();
                 Layout();
+                RenderPartialStrip();
                 Temperatures();
                 NetworkCounters();
                 FreshnessAndScroll();
@@ -53,16 +54,28 @@ namespace BatteryBar
         {
             const int tray = 800, gap = 6;
             var buttons = new List<Rectangle> { new Rectangle(300, 0, 200, 1) };
-            var both = TaskbarSpace.Fit(buttons, tray, 0, gap, 100, true, 250, false);
+            var both = TaskbarSpace.FitSlots(TaskbarSpace.FreeSlots(buttons, tray, gap), tray, 0, gap, 100, true, 250, false);
             Check(both.SequenceEqual(new[] { 0, 550 }), "Preferred anchors");
             buttons[0] = new Rectangle(0, 0, 600, 1);
-            var crowded = TaskbarSpace.Fit(buttons, tray, 0, gap, 100, true, 250, false);
+            var crowded = TaskbarSpace.FitSlots(TaskbarSpace.FreeSlots(buttons, tray, gap), tray, 0, gap, 100, true, 250, false);
             Check(crowded[0] >= 606 && crowded[1] == -1, "Relocate and overflow separately");
             buttons[0] = new Rectangle(0, 0, 800, 1);
-            Check(TaskbarSpace.Fit(buttons, tray, 0, gap, 100, true, 250, false).All(x => x == -1), "Full taskbar");
+            Check(TaskbarSpace.FitSlots(TaskbarSpace.FreeSlots(buttons, tray, gap), tray, 0, gap, 100, true, 250, false).All(x => x == -1), "Full taskbar");
             buttons.Clear();
-            var restored = TaskbarSpace.Fit(buttons, tray, 0, gap, 100, false, 250, false);
+            var restored = TaskbarSpace.FitSlots(TaskbarSpace.FreeSlots(buttons, tray, gap), tray, 0, gap, 100, false, 250, false);
             Check(restored.SequenceEqual(new[] { 444, 550 }), "Restore both in requested order");
+            // Grow and shrink the app-button region across exact item boundaries.
+            int[] metrics = { 0, 100, 200, 300, 400, 500 };
+            foreach (int count in new[] { 5, 4, 3, 2, 1, 0, 1, 2, 3, 4, 5 })
+            {
+                int edge = count * 100 + gap;
+                var occupied = new List<Rectangle> { new Rectangle(edge, 0, tray - edge, 1) };
+                var layout = TaskbarSpace.FitItems(occupied, tray, 0, gap, Bar.EmptyWidths, false, metrics, true);
+                Check(layout.SysCount == count && layout.SysX == 0, "Progressive overflow and restoration");
+            }
+            var split = new List<Rectangle> { new Rectangle(206, 0, 438, 1) };
+            var mixed = TaskbarSpace.FitItems(split, tray, 0, gap, new[] { 0, 70, 150, 230 }, false, metrics, true);
+            Check(mixed.BtCount == 2 && mixed.SysCount == 2 && mixed.SysX == 0 && mixed.BtX == 650, "Partial strips around app buttons");
             var random = new Random(27);
             for (int sample = 0; sample < 500; sample++)
             {
@@ -70,7 +83,7 @@ namespace BatteryBar
                 for (int x = random.Next(100); x < tray; x += random.Next(30, 160))
                     buttons.Add(new Rectangle(x, 0, random.Next(15, 90), 1));
                 int[] widths = { random.Next(20, 210), random.Next(20, 350) };
-                var pos = TaskbarSpace.Fit(buttons, tray, random.Next(200), gap, widths[0], sample % 2 == 0, widths[1], sample % 3 == 0);
+                var pos = TaskbarSpace.FitSlots(TaskbarSpace.FreeSlots(buttons, tray, gap), tray, random.Next(200), gap, widths[0], sample % 2 == 0, widths[1], sample % 3 == 0);
                 for (int i = 0; i < 2; i++)
                     if (pos[i] >= 0)
                     {
@@ -79,6 +92,34 @@ namespace BatteryBar
                             Check(pos[i] + widths[i] <= box.Left - gap || pos[i] >= box.Right + gap, "App button collision");
                     }
                 if (pos.All(x => x >= 0)) Check(pos[0] + widths[0] + gap <= pos[1] || pos[1] + widths[1] + gap <= pos[0], "Strip collision");
+            }
+        }
+
+        static void RenderPartialStrip()
+        {
+            using (var host = new Form { ClientSize = new Size(800, 48), FormBorderStyle = FormBorderStyle.None })
+            {
+                var bar = new Bar(host.Handle, new Settings());
+                try
+                {
+                    bar.SetItems(new List<Reading> {
+                        new Reading { Text = "CPU 12% 54° 20W" },
+                        new Reading { Text = "GPU 4% 44° 13W" },
+                        new Reading { Text = "RAM 61%" }
+                    });
+                    var widths = (int[])bar.PrefixWidths.Clone();
+                    Check(widths.Length == 4 && widths[1] < widths[2] && widths[2] < widths[3], "Measured item widths");
+                    foreach (int count in new[] { 3, 2, 1, 0, 1, 2, 3 })
+                    {
+                        bar.Place(count == 0 ? -1 : 0, count);
+                        Check(bar.Placed == (count > 0), "Partial strip visibility");
+                        Native.RECT bounds;
+                        if (count > 0) Check(Native.GetWindowRect(bar.Handle, out bounds) &&
+                            bounds.Right - bounds.Left == widths[count], "Rendered partial strip width");
+                        Check(bar.PrefixWidths.SequenceEqual(widths), "Retain full measurements for restoration");
+                    }
+                }
+                finally { bar.Destroy(); }
             }
         }
 
