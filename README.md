@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.26
+# Taskbar Widget 1.2.27
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -14,8 +14,16 @@ chuột phải kiểu TraySense, không còn chế độ tray-icon riêng.
 Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nhau bằng `|`):
 
 ```
-CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | Disk 12% | SSD 38° | NET ↓1.2M ↑320K        [🎧 30%] | [📱 78%] | [🖱 93%]
+CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.27
+
+- Khi mở thêm ứng dụng, widget đo vị trí các nút trên taskbar và tự dời từng cụm Bluetooth hoặc System sang khoảng trống còn đủ rộng. Nếu thiếu chỗ, bấm biểu tượng Taskbar Widget trong khay thông báo để mở panel. Cụm tự trở lại khi có chỗ.
+- Panel giữ tiêu đề trong vùng làm việc. Dùng thanh cuộn, con lăn hoặc Page Up / Page Down để xem các dòng còn lại.
+- Sửa cách đọc nhiệt độ SSD và ổ chứa Windows. Lệnh `--dump` lấy hai mẫu để ghi được cả CPU, công suất và lưu lượng mạng khi phần cứng hỗ trợ.
+- Bộ đếm mạng cập nhật danh sách card mỗi 30 giây. Chỉ số hệ thống hết hạn sau ba chu kỳ quét. Pin của thiết bị đang ngủ vẫn được giữ theo thời hạn riêng.
+- Bật **Run as administrator** trên bản đã cài sẽ tạo bản chạy riêng trong Program Files với quyền ghi giới hạn và đăng ký tác vụ cho tài khoản hiện tại. Windows có thể hỏi UAC một lần khi chuyển từ tác vụ cũ. Bản portable chạy với quyền thông thường.
 
 ## Có gì mới trong 1.2.26
 
@@ -355,7 +363,7 @@ Chọn **Yes** để cài: copy vào `%LOCALAPPDATA%\Programs\TaskbarWidget`,
 tự chạy cùng Windows, thêm vào Start menu. Chọn **No** để chạy thử một lần.
 
 Bấm chuột phải vào strip để mở panel. Bấm bánh răng để mở Settings.
-Bấm chuột trái vào strip không làm gì.
+Bấm biểu tượng Taskbar Widget trong khay thông báo để mở cùng panel khi taskbar hết chỗ.
 
 ## Panel
 
@@ -365,13 +373,9 @@ Bấm chuột trái vào strip không làm gì.
 - Bấm con mắt để ẩn/hiện từng dòng trên taskbar. Bấm ô vuông bên trái để
   đổi kiểu icon — chỉ áp dụng cho thiết bị pin, nhãn của chỉ số hệ thống
   là cố định (`CPU`, `RAM`, `GPU`, `VRAM`, `SSD`, …).
-- Các chỉ số mặc định hiện trên taskbar: CPU, GPU, RAM, SSD temp,
-  Network, CPU/GPU power. VRAM, disk util, GPU/VRAM clock mặc định
-  ẩn — mở panel bấm con mắt để hiện.
+- Lần mở đầu tiên, CPU, GPU, RAM, VRAM và NET nằm bên trái. Pin thiết bị nằm bên phải. Nhiệt độ và công suất hiện cạnh CPU/GPU khi đọc được cảm biến. Có thể bật thêm Disk, nhiệt độ SSD hoặc xung nhịp GPU/VRAM bằng nút con mắt trong panel.
 
 ## Settings (trang bánh răng)
-
-Giữ nguyên toàn bộ setting của Battery Bar, thêm 2 dòng cho hệ thống:
 
 | Setting | Mặc định | Ghi chú |
 | --- | --- | --- |
@@ -379,12 +383,13 @@ Giữ nguyên toàn bộ setting của Battery Bar, thêm 2 dòng cho hệ thố
 | Text size | 12 px | Cỡ chữ trên strip |
 | Offset | 0 px | Dịch strip: cụm bên phải dịch sang trái, cụm bên trái dịch sang phải |
 | Show % sign | on | Hiện dấu `%` (pin) |
-| Start with Windows | on khi cài | Ghi `HKCU\...\Run` |
+| Start with Windows | on khi cài | Khởi động từ `HKCU\...\Run` hoặc qua tác vụ đăng nhập khi bật quyền admin |
+| Run as administrator | off | Bản đã cài chạy bản sao được bảo vệ trong Program Files để đọc cảm biến cần quyền admin |
 | **System refresh** | **2 sec** | Tần suất quét CPU/RAM/GPU — giống TraySense. Pin vẫn quét riêng 60s, không bị quét nhanh theo. |
 | **Show System** | on | Tắt là ẩn toàn bộ cụm hệ thống trên strip |
-| **Show System Position** | off | Bật: cụm hệ thống nằm trái taskbar. Tắt: nằm phải (cạnh khay) |
+| **Show System On the Left** | on | Ưu tiên mép trái khi bật, cạnh khay khi tắt |
 | **Show Bluetooth devices** | on | Tắt là ẩn toàn bộ cụm pin/Bluetooth trên strip |
-| **Show Bluetooth Devices Position** | off | Bật: cụm pin/Bluetooth nằm trái taskbar. Tắt: nằm phải (cạnh khay) |
+| **Show Bluetooth Devices On the Left** | off | Ưu tiên mép trái khi bật, cạnh khay khi tắt |
 
 Các nút Copy diagnostics / Help / Uninstall / Quit giữ nguyên. Copy
 diagnostics giờ copy cả log pin lẫn log hệ thống.
@@ -426,13 +431,14 @@ cần SDK hay NuGet):
 ```powershell
 .\build.ps1            # -> dist\TaskbarWidget.exe
 .\build.ps1 -Portable  # + copy TaskbarWidget.exe ra cạnh script
+.\build.ps1 -Test      # build và chạy kiểm thử hồi quy trên Windows
 ```
 
 Chạy thử không cần thiết bị thật:
 
 ```powershell
 .\dist\TaskbarWidget.exe --portable --demo            # thiết bị + chỉ số giả
-.\dist\TaskbarWidget.exe --portable --demo-settings   # mở thẳng trang Settings
+.\dist\TaskbarWidget.exe --portable --demo --demo-settings   # mở thẳng trang Settings
 .\dist\TaskbarWidget.exe --dump out.txt               # ghi log mọi nguồn rồi thoát
 ```
 

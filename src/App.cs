@@ -7,11 +7,13 @@ using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
+[assembly: System.Reflection.AssemblyFileVersion(BatteryBar.Program.Version + ".0")]
+
 namespace BatteryBar
 {
     static class Program
     {
-        public const string Version = "1.2.26";
+        public const string Version = "1.2.27";
         public const string Repo = "https://github.com/btanh258/TaskbarWidget";
         const string MutexName = "TaskbarWidget.Single";
         public const string ShowEvent = "TaskbarWidget.ShowSettings";
@@ -31,6 +33,8 @@ namespace BatteryBar
                 var p = new Poller();
                 p.PollAll(true);
                 var sys = new SystemMonitor();
+                sys.Poll();
+                Thread.Sleep(1000); // establish a delta for CPU, power and network counters
                 sys.Poll();
                 File.WriteAllText(args[1], p.Log + "\r\n" + sys.Log);
                 return;
@@ -53,61 +57,34 @@ namespace BatteryBar
                 }
                 return;
             }
-            // TaskbarWidget.exe /apply-admin-startup : the elevated copy
-            // applies the saved "Run as administrator" setting, then
-            // takes over as the running app (admin on) or exits (admin
-            // off - the non-admin copy is still running). Runs before
-            // the single-instance mutex, like /install-pawnio.
-            if (args.Contains("/apply-admin-startup"))
+            if (args.Length == 3 && args[0] == "/configure-startup")
             {
-                if (PawnIo.IsAdmin())
+                Environment.ExitCode = 1;
+                try
                 {
-                    var st = Settings.Load();
-                    if (st.RunAsAdmin)
-                    {
-                        Installer.CreateAdminTask(Application.ExecutablePath);
-                        Installer.SetStartup(false, null);
-                        // Stop the running non-admin copy, then fall
-                        // through and run as the app, elevated.
-                        Program.Signal(Program.ExitEvent);
-                        for (int i = 0; i < 50 && Program.Running(); i++) Thread.Sleep(100);
-                    }
-                    else
-                    {
-                        Installer.DeleteAdminTask();
-                        Installer.SetStartup(true, Application.ExecutablePath);
-                        return;
-                    }
+                    if (args[2] != StartupTask.UserSid) throw new InvalidOperationException("Use the same Windows account for administrator startup.");
+                    if (args[1] == "cleanup" && PawnIo.IsAdmin()) StartupTask.Uninstall();
+                    else if (args[1] == "on" || args[1] == "off") StartupTask.Configure(args[1] == "on");
+                    else return;
+                    Environment.ExitCode = 0;
                 }
-            }
-            // TaskbarWidget.exe /disable-startup : the elevated copy
-            // removes all auto-start (logon task + Run key) and exits;
-            // the running copy stays.
-            if (args.Contains("/disable-startup"))
-            {
-                if (PawnIo.IsAdmin())
-                {
-                    var st = Settings.Load();
-                    st.RunAsAdmin = false;
-                    st.Save();
-                    Installer.DeleteAdminTask();
-                    Installer.SetStartup(false, null);
-                }
+                catch (Exception e) { MessageBox.Show(e.Message, "Taskbar Widget"); }
                 return;
+            }
+            if (args.Contains("--admin-logon") && StartupTask.IsProtectedCopy && PawnIo.IsAdmin())
+            {
+                Signal(ExitEvent);
+                for (int i = 0; i < 50 && Running(); i++) Thread.Sleep(100);
             }
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
             bool welcome = args.Contains("--welcome");
             Poller.Demo = args.Contains("--demo");
-            // "Run as administrator" is on but this copy is not elevated
-            // (task deleted, or launched by hand): re-apply it once.
-            // Declining the prompt just keeps this copy non-admin.
-            if (!Poller.Demo && Settings.Load().RunAsAdmin && !PawnIo.IsAdmin())
-            {
-                if (PawnIo.RelaunchAdmin("/apply-admin-startup")) return;
-            }
-            if (!IsInstalledCopy && !args.Contains("--portable"))
+            bool oldPortableTask = false;
+            if (!IsInstalledCopy && !StartupTask.IsProtectedCopy && !Poller.Demo && PawnIo.IsAdmin())
+                try { oldPortableTask = StartupTask.LegacyRegistered(true); } catch { }
+            if (!oldPortableTask && !IsInstalledCopy && !StartupTask.IsProtectedCopy && !args.Contains("--portable"))
             {
                 var answer = MessageBox.Show(
                     "Install Taskbar Widget for this Windows user?\n\n" +
@@ -153,7 +130,8 @@ namespace BatteryBar
             for (int i = 0; i < 50 && Program.Running(); i++) Thread.Sleep(100);
             Directory.CreateDirectory(Program.InstallDir);
             File.Copy(Application.ExecutablePath, Program.InstalledExe, true);
-            SetStartup(true, Program.InstalledExe);
+            RefreshAdminTask();
+            if (!AdminTaskOn) SetStartup(true, Program.InstalledExe);
             MakeShortcut();
             Process.Start(Program.InstalledExe, "--welcome");
         }
@@ -166,53 +144,51 @@ namespace BatteryBar
 
         public static void SetStartup(bool on, string exe)
         {
-            using (var k = Registry.CurrentUser.CreateSubKey(RunKey))
+            using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
+                WriteRunValue(key, on ? StartupCommand(exe) : null);
+        }
+
+        static string StartupCommand(string exe)
+        {
+            bool installed = string.Equals(exe, Program.InstalledExe, StringComparison.OrdinalIgnoreCase) ||
+                string.Equals(exe, StartupTask.Exe, StringComparison.OrdinalIgnoreCase);
+            return "\"" + exe + "\"" + (installed ? "" : " --portable");
+        }
+
+        static void WriteRunValue(RegistryKey key, object value)
+        {
+            if (value == null) key.DeleteValue("TaskbarWidget", false);
+            else key.SetValue("TaskbarWidget", value);
+        }
+
+        public static void ChangeStartup(bool admin, bool startup, bool removeTask)
+        {
+            // Open the user's Run key for writing before touching Task Scheduler.
+            using (var key = Registry.CurrentUser.CreateSubKey(RunKey))
             {
-                if (on) k.SetValue("TaskbarWidget", "\"" + exe + "\"");
-                else if (k.GetValue("TaskbarWidget") != null) k.DeleteValue("TaskbarWidget");
+                if (admin)
+                {
+                    StartupTask.Change(true);
+                    WriteRunValue(key, null);
+                    return;
+                }
+                object previous = key.GetValue("TaskbarWidget");
+                string exe = StartupTask.IsProtectedCopy && File.Exists(Program.InstalledExe) ? Program.InstalledExe : Application.ExecutablePath;
+                WriteRunValue(key, startup ? StartupCommand(exe) : null);
+                try { if (removeTask) StartupTask.Change(false); }
+                catch { WriteRunValue(key, previous); throw; }
             }
         }
 
-        // "Run as administrator" auto-start: a logon task running with
-        // highest privileges, so the app starts elevated without a UAC
-        // prompt at logon (PawnIO only lets admins open its device).
-        // The task replaces the Run-key startup: two auto-starts would
-        // race for the single-instance mutex at logon. Managed through
-        // schtasks.exe (no Task Scheduler COM reference needed).
-        public static bool AdminTaskOn = false;
+        public static bool AdminTaskOn;
+        public static bool LegacyTaskOn;
+        public static bool TaskQueryDenied;
 
         public static void RefreshAdminTask()
         {
-            AdminTaskOn = RunSchTasks("/query /tn \"TaskbarWidget\"") == 0;
-        }
-
-        public static bool CreateAdminTask(string exe)
-        {
-            return RunSchTasks("/create /tn \"TaskbarWidget\" /tr \"\\\"" + exe + "\\\"\" /sc onlogon /rl highest /f") == 0;
-        }
-
-        public static bool DeleteAdminTask()
-        {
-            return RunSchTasks("/delete /tn \"TaskbarWidget\" /f") == 0;
-        }
-
-        static int RunSchTasks(string args)
-        {
-            try
-            {
-                var psi = new ProcessStartInfo("schtasks", args);
-                psi.UseShellExecute = false;
-                psi.CreateNoWindow = true;
-                psi.RedirectStandardOutput = true;
-                psi.RedirectStandardError = true;
-                using (var p = Process.Start(psi))
-                {
-                    if (p == null) return -1;
-                    if (!p.WaitForExit(10000)) { try { p.Kill(); } catch { } return -1; }
-                    return p.ExitCode;
-                }
-            }
-            catch { return -1; }
+            TaskQueryDenied = false;
+            try { AdminTaskOn = StartupTask.Registered(); } catch { TaskQueryDenied = true; }
+            try { LegacyTaskOn = StartupTask.LegacyRegistered(); } catch { TaskQueryDenied = true; }
         }
 
         static void MakeShortcut()
@@ -233,17 +209,26 @@ namespace BatteryBar
         // Remove startup entry, shortcut, settings and (after exit) the installed files.
         public static void Uninstall()
         {
+            RefreshAdminTask();
+            if (AdminTaskOn || LegacyTaskOn || Settings.Load().RunAsAdmin || Directory.Exists(StartupTask.DirectoryPath))
+                StartupTask.Uninstall();
             SetStartup(false, null);
-            DeleteAdminTask();
             try { File.Delete(Program.Shortcut); } catch { }
             try { Directory.Delete(Settings.Dir, true); } catch { }
-            if (Directory.Exists(Program.InstallDir))
-            {
-                var psi = new ProcessStartInfo("cmd.exe", "/c ping 127.0.0.1 -n 3 > nul & rmdir /s /q \"" + Program.InstallDir + "\"");
-                psi.CreateNoWindow = true;
-                psi.UseShellExecute = false;
-                Process.Start(psi);
-            }
+            if (File.Exists(Program.InstalledExe)) RemoveAfterExit(Program.InstalledExe);
+        }
+
+        internal static void RemoveAfterExit(string exe)
+        {
+            // Pass paths as environment data, so cmd never parses a path as batch source.
+            var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+                "/d /v:off /c for /L %i in (1,1,30) do @(del /f /q \"%WIDGET_FILE%\" >nul 2>&1 & if not exist \"%WIDGET_FILE%\" (rd \"%WIDGET_DIR%\" >nul 2>&1 & exit) & \"%SystemRoot%\\System32\\ping.exe\" -n 2 127.0.0.1 >nul)");
+            psi.UseShellExecute = false;
+            psi.CreateNoWindow = true;
+            psi.WorkingDirectory = Environment.SystemDirectory;
+            psi.EnvironmentVariables["WIDGET_FILE"] = exe;
+            psi.EnvironmentVariables["WIDGET_DIR"] = Path.GetDirectoryName(exe);
+            using (Process.Start(psi)) { }
         }
     }
 
@@ -268,23 +253,23 @@ namespace BatteryBar
         public readonly Dictionary<string, string> Kind = new Dictionary<string, string>();
         public readonly Dictionary<string, string> Names = new Dictionary<string, string>();
 
-        public static Settings Load()
+        public static Settings Load() { return Load(FilePath); }
+
+        internal static Settings Load(string path)
         {
             var s = new Settings();
             string ver = "";
             try
             {
-                if (!File.Exists(FilePath))
+                if (!File.Exists(path))
                 {
-                    // First run: mirror TraySense's default mask. On: CPU,
-                    // GPU, RAM, SSD temp, Network, CPU/GPU power, GPU/VRAM
-                    // clock (clocks merged into the GPU/VRAM strip items
-                    // since 1.2.14). Off (still listed in the panel, unhide
-                    // with the eye): VRAM, disk util.
-                    foreach (string k in new[] { "sys:vram", "sys:disk" }) s.Hidden.Add(k);
+                    // First-run strip: CPU, GPU, RAM, VRAM and NET on the left,
+                    // with connected device batteries beside the notification area.
+                    s.SysLeft = true;
+                    s.Hidden.UnionWith(new[] { "sys:disk", "sys:ssd", "sys:gpuclk", "sys:memclk" });
                     return s;
                 }
-                foreach (string line in File.ReadAllLines(FilePath))
+                foreach (string line in File.ReadAllLines(path))
                 {
                     string[] p = line.Split('\t');
                     if (p.Length < 2) continue;
@@ -388,6 +373,9 @@ namespace BatteryBar
         readonly AutoResetEvent sysWake = new AutoResetEvent(false);
         Bar btBar, sysBar; // one strip window per cluster
         List<Reading> shownBt = new List<Reading>(), shownSys = new List<Reading>();
+        readonly NotifyIcon overflowIcon = new NotifyIcon();
+        TaskbarSpace taskbarSpace;
+        bool measuring;
         Flyout form;
         public DateTime LastPoll = DateTime.MinValue;
         bool polledOnce;
@@ -397,6 +385,9 @@ namespace BatteryBar
             ui.CreateControl();
             IntPtr force = ui.Handle;
 
+            overflowIcon.Icon = System.Drawing.Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            overflowIcon.Text = "Taskbar Widget";
+            overflowIcon.MouseClick += delegate { ShowSettings(); };
             timer.Interval = 1000;
             timer.Tick += delegate { KeepBar(); };
             timer.Start();
@@ -420,6 +411,7 @@ namespace BatteryBar
             Updater.Start(this);
 
             Installer.RefreshAdminTask();
+            if (!Poller.Demo) ui.BeginInvoke(new Action(ReconcileStartup));
 
             // PawnIO: if CPU temperature/power are wanted but the driver is
             // missing, offer to install it once, shortly after startup
@@ -467,62 +459,59 @@ namespace BatteryBar
             if (PawnIo.RelaunchAdmin("/install-pawnio")) ExitThread();
         }
 
-        // "Run as administrator": auto-start via an elevated logon task
-        // instead of the Run key, and restart this copy elevated at
-        // once so CPU temperature/power come back immediately.
-        public void ApplyAdminStartup(bool on)
+        void ReconcileStartup()
         {
-            Settings.RunAsAdmin = on;
-            Settings.Save();
-            if (on)
+            // Older versions may already have a highest-privilege task pointing
+            // into LocalAppData (or a portable directory). Replace/remove it.
+            if (!Program.IsInstalledCopy && !StartupTask.IsProtectedCopy)
             {
-                if (PawnIo.IsAdmin())
-                {
-                    Installer.CreateAdminTask(Application.ExecutablePath);
-                    Installer.SetStartup(false, null);
-                    Installer.RefreshAdminTask();
-                }
-                else if (PawnIo.RelaunchAdmin("/apply-admin-startup")) ExitThread();
+                if (Installer.LegacyTaskOn)
+                    try { if (StartupTask.LegacyRegistered(true)) ApplyStartupMode(false, true); }
+                    catch (Exception e) { StartupError(e); }
+                return;
             }
-            else
+            if (Installer.LegacyTaskOn || (Settings.RunAsAdmin && Installer.TaskQueryDenied && !Installer.AdminTaskOn))
             {
-                if (PawnIo.IsAdmin())
+                ApplyStartupMode(Settings.RunAsAdmin, true);
+                return;
+            }
+            if (!Installer.TaskQueryDenied && Settings.RunAsAdmin != Installer.AdminTaskOn)
+            {
+                Settings.RunAsAdmin = Installer.AdminTaskOn;
+                Settings.Save();
+            }
+            if (Installer.AdminTaskOn && !PawnIo.IsAdmin() && (Program.IsInstalledCopy || StartupTask.IsProtectedCopy))
+            {
+                try
                 {
-                    Installer.DeleteAdminTask();
-                    Installer.SetStartup(true, Application.ExecutablePath);
-                    Installer.RefreshAdminTask();
+                    if (Program.IsInstalledCopy && !StartupTask.IsCurrentVersion()) StartupTask.Change(true);
+                    StartupTask.Run();
                 }
-                else if (Installer.AdminTaskOn)
-                {
-                    // Only the task needs removing; the elevated copy
-                    // deletes it, restores the Run key and exits, while
-                    // this copy keeps running non-admin.
-                    PawnIo.RelaunchAdmin("/apply-admin-startup");
-                }
+                catch (Exception e) { StartupError(e); }
             }
         }
 
-        // "Start with Windows": on uses the saved admin preference to
-        // pick the method (logon task or Run key); off removes both.
-        public void ApplyStartup(bool on)
+        static void StartupError(Exception e)
         {
-            if (!on)
+            MessageBox.Show("Couldn't change startup. " + e.Message, "Taskbar Widget", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+        }
+
+        public void ApplyAdminStartup(bool on) { ApplyStartupMode(on, true); }
+        public void ApplyStartup(bool on) { ApplyStartupMode(on && Settings.RunAsAdmin, on); }
+
+        void ApplyStartupMode(bool admin, bool startup)
+        {
+            try
             {
-                Settings.RunAsAdmin = false;
+                if (admin && !Program.IsInstalledCopy && !StartupTask.IsProtectedCopy)
+                    throw new InvalidOperationException("Install Taskbar Widget before enabling administrator startup.");
+                Installer.ChangeStartup(admin, startup, Installer.AdminTaskOn || Installer.LegacyTaskOn || Settings.RunAsAdmin);
+                Settings.RunAsAdmin = admin;
                 Settings.Save();
-                Installer.SetStartup(false, null);
-                if (Installer.AdminTaskOn)
-                {
-                    if (PawnIo.IsAdmin()) Installer.DeleteAdminTask();
-                    else PawnIo.RelaunchAdmin("/disable-startup");
-                }
                 Installer.RefreshAdminTask();
+                if (admin && !(StartupTask.IsProtectedCopy && PawnIo.IsAdmin())) StartupTask.Run();
             }
-            else
-            {
-                ApplyAdminStartup(Settings.RunAsAdmin);
-                if (!Settings.RunAsAdmin) Installer.SetStartup(true, Application.ExecutablePath);
-            }
+            catch (Exception e) { Installer.RefreshAdminTask(); StartupError(e); }
         }
 
         void SystemLoop()
@@ -603,7 +592,9 @@ namespace BatteryBar
         {
             // devices nap (mice sleep after a few idle minutes): keep the last value a while
             var keep = TimeSpan.FromSeconds(Math.Max(Settings.Interval * 2.5 + 10, 1800));
-            return Latest.Values.Where(r => DateTime.UtcNow - seen[r.Key] < keep).ToList();
+            var systemKeep = TimeSpan.FromSeconds(Settings.SysInterval * 3);
+            var now = DateTime.UtcNow;
+            return Latest.Values.Where(r => now - seen[r.Key] < (Kinds.IsSystem(r.Kind) ? systemKeep : keep)).ToList();
         }
 
         public void Redraw()
@@ -672,30 +663,58 @@ namespace BatteryBar
         // Bluetooth is always left of System.
         public void LayoutBars()
         {
-            if (btBar == null && sysBar == null) return;
-            float s = Scale();
-            int gap = (int)(12 * s);
-            int off = (int)(Settings.Offset * s);
-            int trayLeft = (btBar ?? sysBar).TrayLeft();
-            int rightEdge = trayLeft - off;
-            int leftEdge = off;
-            int cursor = rightEdge;
-            if (sysBar != null && !Settings.SysLeft) { sysBar.OnLeft = false; sysBar.Anchor = cursor; cursor -= sysBar.Width + gap; }
-            if (btBar != null && !Settings.BtLeft) { btBar.OnLeft = false; btBar.Anchor = cursor; cursor -= btBar.Width + gap; }
-            cursor = leftEdge;
-            if (btBar != null && Settings.BtLeft) { btBar.OnLeft = true; btBar.Anchor = cursor; cursor += btBar.Width + gap; }
-            if (sysBar != null && Settings.SysLeft) { sysBar.OnLeft = true; sysBar.Anchor = cursor; cursor += sysBar.Width + gap; }
-            if (btBar != null) btBar.Place();
-            if (sysBar != null) sysBar.Place();
+            Bar bar = btBar ?? sysBar;
+            if (bar == null) { overflowIcon.Visible = false; return; }
+            Native.RECT tb;
+            int[] pos = { -1, -1 };
+            if (taskbarSpace != null && taskbarSpace.Taskbar == bar.Taskbar && Native.GetWindowRect(bar.Taskbar, out tb)
+                && tb.Equals(taskbarSpace.Bounds) && DateTime.UtcNow - taskbarSpace.Measured < TimeSpan.FromSeconds(5))
+            {
+                float scale = Scale();
+                int tray = bar.TrayLeft();
+                int offset = (int)Math.Max(0, Math.Min(tray, Settings.Offset * scale));
+                pos = taskbarSpace.Place(tray, offset, (int)Math.Ceiling(6 * scale),
+                    btBar == null ? 0 : btBar.Width, Settings.BtLeft, sysBar == null ? 0 : sysBar.Width, Settings.SysLeft);
+            }
+            if (btBar != null) btBar.Place(pos[0]);
+            if (sysBar != null) sysBar.Place(pos[1]);
+            overflowIcon.Visible = (btBar != null && pos[0] < 0) || (sysBar != null && pos[1] < 0);
+        }
+
+        void MeasureButtons(IntPtr tb)
+        {
+            if (measuring) return;
+            measuring = true;
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                TaskbarSpace space = null;
+                try { space = TaskbarSpace.Measure(tb); }
+                catch (Exception) { } // Explorer may disappear during a scan
+                UiBeginInvoke(delegate { measuring = false; taskbarSpace = space; LayoutBars(); });
+            });
         }
 
         void KeepBar()
         {
+            if (seen.Count > 0)
+            {
+                var current = new HashSet<string>(Fresh().Select(r => r.Key));
+                var expired = seen.Keys.Where(k => !current.Contains(k)).ToList();
+                foreach (string key in expired) { seen.Remove(key); Latest.Remove(key); }
+                if (expired.Count > 0)
+                {
+                    Redraw();
+                    if (form != null && !form.IsDisposed) form.Refill();
+                }
+            }
             IntPtr tb = Native.FindWindow("Shell_TrayWnd", null);
             if (tb == IntPtr.Zero) return;
             bool btNeed = !polledOnce || (Settings.ShowBluetooth && shownBt.Count > 0);
             bool sysNeed = Settings.ShowSystem && shownSys.Count > 0;
             bool made = EnsureBar(ref btBar, tb, btNeed) | EnsureBar(ref sysBar, tb, sysNeed);
+            if (btBar != null || sysBar != null) MeasureButtons(tb);
+            if (btBar != null) btBar.RefreshAppearance();
+            if (sysBar != null) sysBar.RefreshAppearance();
             if (made) Redraw();
             else LayoutBars();
         }
@@ -749,8 +768,8 @@ namespace BatteryBar
             r = new Native.RECT();
             bool any = false;
             Native.RECT t;
-            if (btBar != null && btBar.Handle != IntPtr.Zero && Native.GetWindowRect(btBar.Handle, out t)) { r = t; any = true; }
-            if (sysBar != null && sysBar.Handle != IntPtr.Zero && Native.GetWindowRect(sysBar.Handle, out t))
+            if (btBar != null && btBar.Placed && Native.GetWindowRect(btBar.Handle, out t)) { r = t; any = true; }
+            if (sysBar != null && sysBar.Placed && Native.GetWindowRect(sysBar.Handle, out t))
             {
                 if (!any) { r = t; any = true; }
                 else { r.Left = Math.Min(r.Left, t.Left); r.Right = Math.Max(r.Right, t.Right); r.Top = Math.Min(r.Top, t.Top); r.Bottom = Math.Max(r.Bottom, t.Bottom); }
@@ -761,6 +780,8 @@ namespace BatteryBar
         protected override void ExitThreadCore()
         {
             timer.Stop();
+            ui.Dispose();
+            overflowIcon.Dispose();
             if (btBar != null) btBar.Destroy();
             if (sysBar != null) sysBar.Destroy();
             if (form != null && !form.IsDisposed) form.Close();

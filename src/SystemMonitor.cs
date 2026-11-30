@@ -70,9 +70,9 @@ namespace BatteryBar
         string diskInstance;
 
         // --- Network throughput (all interfaces except loopback) ---
-        readonly List<PerformanceCounter> netRecv = new List<PerformanceCounter>();
-        readonly List<PerformanceCounter> netSent = new List<PerformanceCounter>();
-        bool netInit;
+        readonly Dictionary<string, PerformanceCounter> netRecv = new Dictionary<string, PerformanceCounter>();
+        readonly Dictionary<string, PerformanceCounter> netSent = new Dictionary<string, PerformanceCounter>();
+        readonly HashSet<string> primedNetwork = new HashSet<string>();
         DateTime counterRefresh = DateTime.MinValue;
         string chosenLuid;
 
@@ -301,31 +301,33 @@ namespace BatteryBar
         bool NetSpeed(out double down, out double up)
         {
             down = up = 0;
-            try
+            RefreshCounters();
+            bool sampled = false;
+            var failed = new List<string>();
+            foreach (var entry in netRecv)
             {
-                if (!netInit)
+                PerformanceCounter sent;
+                if (!netSent.TryGetValue(entry.Key, out sent)) continue;
+                try
                 {
-                    netInit = true;
-                    foreach (string inst in new PerformanceCounterCategory("Network Interface").GetInstanceNames())
-                    {
-                        if (inst.IndexOf("Loopback", StringComparison.OrdinalIgnoreCase) >= 0) continue;
-                        try
-                        {
-                            netRecv.Add(new PerformanceCounter("Network Interface", "Bytes Received/sec", inst, true));
-                            netSent.Add(new PerformanceCounter("Network Interface", "Bytes Sent/sec", inst, true));
-                        }
-                        catch { }
-                    }
-                    if (netRecv.Count == 0) return false;
-                    foreach (var c in netRecv) c.NextValue();
-                    foreach (var c in netSent) c.NextValue();
-                    return false;
+                    double rx = entry.Value.NextValue();
+                    double tx = sent.NextValue();
+                    if (primedNetwork.Add(entry.Key)) continue;
+                    down += rx;
+                    up += tx;
+                    sampled = true;
                 }
-                foreach (var c in netRecv) down += c.NextValue();
-                foreach (var c in netSent) up += c.NextValue();
-                return netRecv.Count > 0;
+                catch { failed.Add(entry.Key); }
             }
-            catch { return false; }
+            foreach (string name in failed)
+            {
+                netRecv[name].Dispose();
+                netSent[name].Dispose();
+                netRecv.Remove(name);
+                netSent.Remove(name);
+                primedNetwork.Remove(name);
+            }
+            return sampled;
         }
 
         // Compact speed for the strip: "1.2M", "320K", "800".
@@ -386,6 +388,17 @@ namespace BatteryBar
             counterRefresh = DateTime.UtcNow;
             try
             {
+                try
+                {
+                    var interfaces = new PerformanceCounterCategory("Network Interface").GetInstanceNames();
+                    var active = new HashSet<string>();
+                    foreach (string name in interfaces)
+                        if (name.IndexOf("Loopback", StringComparison.OrdinalIgnoreCase) < 0) active.Add(name);
+                    SyncCounters(netRecv, "Network Interface", "Bytes Received/sec", active);
+                    SyncCounters(netSent, "Network Interface", "Bytes Sent/sec", active);
+                    primedNetwork.IntersectWith(active);
+                }
+                catch { }
                 Rebuild(gpuCounters, "GPU Engine", "Utilization Percentage");
                 Rebuild(vramCounters, "GPU Adapter Memory", "Dedicated Usage");
                 if (thermCounters.Count == 0)
@@ -419,15 +432,19 @@ namespace BatteryBar
             try
             {
                 var names = new PerformanceCounterCategory(category).GetInstanceNames();
-                var keep = new HashSet<string>(names);
-                var dead = new List<string>();
-                foreach (string k in map.Keys) if (!keep.Contains(k)) dead.Add(k);
-                foreach (string k in dead) { try { map[k].Dispose(); } catch { } map.Remove(k); }
-                foreach (string n in names)
-                    if (!map.ContainsKey(n))
-                        try { map[n] = new PerformanceCounter(category, counter, n, true); } catch { }
+                SyncCounters(map, category, counter, new HashSet<string>(names));
             }
             catch { }
+        }
+
+        internal static void SyncCounters(Dictionary<string, PerformanceCounter> map, string category, string counter, HashSet<string> keep)
+        {
+            var dead = new List<string>();
+            foreach (string k in map.Keys) if (!keep.Contains(k)) dead.Add(k);
+            foreach (string k in dead) { map[k].Dispose(); map.Remove(k); }
+            foreach (string n in keep)
+                if (!map.ContainsKey(n))
+                    try { map[n] = new PerformanceCounter(category, counter, n, true); } catch { }
         }
 
         static string LuidOf(string instance)
@@ -565,6 +582,10 @@ namespace BatteryBar
         }
 
         // ---------------- SSD temp ----------------
+        const uint StorageDeviceTemperatureProperty = 52;
+        const uint StorageDeviceProtocolSpecificProperty = 50;
+        const uint ProtocolTypeNvme = 3;
+
         bool SsdTemp(out double temp)
         {
             temp = 0;
@@ -585,9 +606,9 @@ namespace BatteryBar
                             GCHandle hb = GCHandle.Alloc(buf, GCHandleType.Pinned);
                             try
                             {
-                                if (SysNative.DeviceIoControl(vol, 0x00560000, IntPtr.Zero, 0, hb.AddrOfPinnedObject(), (uint)buf.Length, out got, IntPtr.Zero) && got >= 8)
+                                if (SysNative.DeviceIoControl(vol, 0x00560000, IntPtr.Zero, 0, hb.AddrOfPinnedObject(), (uint)buf.Length, out got, IntPtr.Zero) && got >= 32 && BitConverter.ToUInt32(buf, 0) > 0)
                                 {
-                                    uint num = BitConverter.ToUInt32(buf, 4);
+                                    uint num = BitConverter.ToUInt32(buf, 8);
                                     diskNumber = (int)num;
                                     diskHandle = SysNative.CreateFile(@"\\.\PhysicalDrive" + num, 0, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
                                 }
@@ -598,39 +619,45 @@ namespace BatteryBar
                     }
                 }
                 if (diskHandle == IntPtr.Zero || diskHandle == new IntPtr(-1)) { ssdTempWhy = "no drive handle"; return false; }
-                byte[] q = new byte[8];
-                Array.Copy(BitConverter.GetBytes(6u), 0, q, 0, 4); // StorageDeviceTemperatureProperty
+                byte[] q = new byte[12];
+                Array.Copy(BitConverter.GetBytes(StorageDeviceTemperatureProperty), 0, q, 0, 4); // StorageDeviceTemperatureProperty
                 Array.Copy(BitConverter.GetBytes(0u), 0, q, 4, 4); // PropertyStandardQuery
                 byte[] b = new byte[512];
                 uint outLen;
                 GCHandle h = GCHandle.Alloc(b, GCHandleType.Pinned);
                 try
                 {
-                    IntPtr inPtr = Marshal.AllocHGlobal(8);
+                    IntPtr inPtr = Marshal.AllocHGlobal(q.Length);
                     try
                     {
-                        Marshal.Copy(q, 0, inPtr, 8);
-                        if (!SysNative.DeviceIoControl(diskHandle, 0x002D1400, inPtr, 8, h.AddrOfPinnedObject(), (uint)b.Length, out outLen, IntPtr.Zero)) { ssdTempWhy = "property refused"; return SsdTempFallback(out temp); }
+                        Marshal.Copy(q, 0, inPtr, q.Length);
+                        if (!SysNative.DeviceIoControl(diskHandle, 0x002D1400, inPtr, (uint)q.Length, h.AddrOfPinnedObject(), (uint)b.Length, out outLen, IntPtr.Zero)) { ssdTempWhy = "property refused"; return SsdTempFallback(out temp); }
                     }
                     finally { Marshal.FreeHGlobal(inPtr); }
                 }
                 finally { h.Free(); }
-                if (outLen < 12) { ssdTempWhy = "property reply too short (outLen=" + outLen + ")"; return SsdTempFallback(out temp); }
-                int count = BitConverter.ToUInt16(b, 10);
-                int entrySize = Marshal.SizeOf(typeof(SysNative.TempInfo));
-                int mx = -1000;
-                for (int i = 0; i < count; i++)
-                {
-                    int off = 12 + i * entrySize;
-                    if (off + entrySize > outLen) break;
-                    short t = BitConverter.ToInt16(b, off + 2);
-                    if (t > mx) mx = t;
-                }
-                if (mx > 0 && mx < 150) { temp = mx; ssdTempWhy = ""; return true; }
-                ssdTempWhy = count == 0 ? "property: no sensors" : "property: temp out of range";
+                if (TryTemperatureDescriptor(b, outLen, out temp)) { ssdTempWhy = ""; return true; }
+                ssdTempWhy = "property: no valid temperature";
                 return SsdTempFallback(out temp);
             }
             catch { ssdTempWhy = "property exception"; return SsdTempFallback(out temp); }
+        }
+
+        internal static bool TryTemperatureDescriptor(byte[] data, uint length, out double temp)
+        {
+            temp = 0;
+            const int header = 24, entry = 16;
+            if (length < header || length > data.Length) return false;
+            int count = BitConverter.ToUInt16(data, 12);
+            for (int i = 0; i < count && header + (i + 1) * entry <= length; i++)
+            {
+                int offset = header + i * entry;
+                short t = BitConverter.ToInt16(data, offset + 2);
+                if (t <= 0 || t >= 150) continue;
+                if (BitConverter.ToUInt16(data, offset) == 0) { temp = t; return true; }
+                temp = Math.Max(temp, t);
+            }
+            return temp > 0;
         }
 
         // NVMe log, then classic ATA SMART, then WMI SMART: whichever
@@ -764,7 +791,7 @@ namespace BatteryBar
             try
             {
                 if (diskHandle == IntPtr.Zero || diskHandle == new IntPtr(-1)) return diskModel;
-                byte[] q = new byte[8];
+                byte[] q = new byte[12];
                 Array.Copy(BitConverter.GetBytes(0u), 0, q, 0, 4); // StorageDeviceProperty
                 Array.Copy(BitConverter.GetBytes(0u), 0, q, 4, 4); // PropertyStandardQuery
                 byte[] b = new byte[1024];
@@ -772,11 +799,11 @@ namespace BatteryBar
                 GCHandle h = GCHandle.Alloc(b, GCHandleType.Pinned);
                 try
                 {
-                    IntPtr inPtr = Marshal.AllocHGlobal(8);
+                    IntPtr inPtr = Marshal.AllocHGlobal(q.Length);
                     try
                     {
-                        Marshal.Copy(q, 0, inPtr, 8);
-                        if (!SysNative.DeviceIoControl(diskHandle, 0x002D1400, inPtr, 8, h.AddrOfPinnedObject(), (uint)b.Length, out outLen, IntPtr.Zero)) { diskModel = "unknown (query refused)"; return diskModel; }
+                        Marshal.Copy(q, 0, inPtr, q.Length);
+                        if (!SysNative.DeviceIoControl(diskHandle, 0x002D1400, inPtr, (uint)q.Length, h.AddrOfPinnedObject(), (uint)b.Length, out outLen, IntPtr.Zero)) { diskModel = "unknown (query refused)"; return diskModel; }
                     }
                     finally { Marshal.FreeHGlobal(inPtr); }
                 }
@@ -811,10 +838,10 @@ namespace BatteryBar
             {
                 if (diskHandle == IntPtr.Zero || diskHandle == new IntPtr(-1)) { ssdTempWhy = "no drive handle"; return false; }
                 // STORAGE_PROPERTY_QUERY (8) + STORAGE_PROTOCOL_SPECIFIC_DATA (40).
-                byte[] q = new byte[48];
-                Array.Copy(BitConverter.GetBytes(7u), 0, q, 0, 4);    // StorageDeviceProtocolSpecificProperty
+                byte[] q = new byte[8 + 40 + 512];
+                Array.Copy(BitConverter.GetBytes(StorageDeviceProtocolSpecificProperty), 0, q, 0, 4);    // StorageDeviceProtocolSpecificProperty
                 Array.Copy(BitConverter.GetBytes(0u), 0, q, 4, 4);    // PropertyStandardQuery
-                Array.Copy(BitConverter.GetBytes(1u), 0, q, 8, 4);    // ProtocolTypeNvme
+                Array.Copy(BitConverter.GetBytes(ProtocolTypeNvme), 0, q, 8, 4);    // ProtocolTypeNvme
                 Array.Copy(BitConverter.GetBytes(2u), 0, q, 12, 4);   // NVMeDataTypeLogPage
                 Array.Copy(BitConverter.GetBytes(0x02u), 0, q, 16, 4); // SMART/Health log page
                 Array.Copy(BitConverter.GetBytes(0u), 0, q, 20, 4);   // SubValue
@@ -822,19 +849,14 @@ namespace BatteryBar
                 Array.Copy(BitConverter.GetBytes(512u), 0, q, 28, 4); // ProtocolDataLength
                 byte[] b = new byte[8 + 40 + 512];
                 uint outLen;
-                // The driver needs Version/Size filled in up front:
-                // without them it answers the descriptor but returns no
-                // log data ("NVMe log too short" in --dump).
-                Array.Copy(BitConverter.GetBytes(48u), 0, b, 0, 4);  // Version
-                Array.Copy(BitConverter.GetBytes((uint)b.Length), 0, b, 4, 4); // Size
                 GCHandle h = GCHandle.Alloc(b, GCHandleType.Pinned);
                 try
                 {
-                    IntPtr inPtr = Marshal.AllocHGlobal(48);
+                    IntPtr inPtr = Marshal.AllocHGlobal(q.Length);
                     try
                     {
-                        Marshal.Copy(q, 0, inPtr, 48);
-                        if (!SysNative.DeviceIoControl(diskHandle, 0x002D1400, inPtr, 48, h.AddrOfPinnedObject(), (uint)b.Length, out outLen, IntPtr.Zero)) { ssdTempWhy = "NVMe query refused"; return false; }
+                        Marshal.Copy(q, 0, inPtr, q.Length);
+                        if (!SysNative.DeviceIoControl(diskHandle, 0x002D1400, inPtr, (uint)q.Length, h.AddrOfPinnedObject(), (uint)b.Length, out outLen, IntPtr.Zero)) { ssdTempWhy = "NVMe query refused"; return false; }
                     }
                     finally { Marshal.FreeHGlobal(inPtr); }
                 }
@@ -842,7 +864,9 @@ namespace BatteryBar
                 if (outLen < 8 + 40 + 3) { ssdTempWhy = "NVMe reply too short (outLen=" + outLen + ")"; return false; }
                 // Descriptor: Version + Size (8), then ProtocolSpecificData;
                 // ProtocolDataOffset is relative to that struct.
-                int baseOff = 8 + (int)BitConverter.ToUInt32(b, 24);
+                uint offset = BitConverter.ToUInt32(b, 24);
+                if (offset < 40 || offset > outLen - 11) { ssdTempWhy = "invalid NVMe data offset"; return false; }
+                int baseOff = 8 + (int)offset;
                 uint dataLen = BitConverter.ToUInt32(b, 28);
                 if (dataLen < 3 || baseOff + 3 > outLen) { ssdTempWhy = "NVMe log too short (outLen=" + outLen + " dataLen=" + dataLen + " off=" + baseOff + ")"; return false; }
                 ushort kelvin = BitConverter.ToUInt16(b, baseOff + 1);
@@ -1374,18 +1398,6 @@ namespace BatteryBar
             public ulong TotalVirtual;
             public ulong AvailVirtual;
             public ulong AvailExtendedVirtual;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct TempInfo
-        {
-            public ushort Index;
-            public short Temperature;
-            public ushort OverThreshold;
-            public ushort CriticalThreshold;
-            public ushort OverThreshold2;
-            public ushort CriticalThreshold2;
-            public byte Reserved;
         }
 
         [DllImport("kernel32.dll", SetLastError = true)]

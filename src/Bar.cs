@@ -10,15 +10,12 @@ namespace BatteryBar
 {
     // One strip window per cluster (Bluetooth / System). A cluster sits
     // either on the left edge of the taskbar or just left of the tray:
-    // AppContext owns the layout and sets OnLeft + Anchor for each bar.
-    // Anchor is taskbar-relative: the bar's left edge when OnLeft, its
-    // right edge when on the tray side.
+    // AppContext positions it in free space between Explorer controls.
     sealed class Bar : NativeWindow
     {
         public readonly IntPtr Taskbar;
         public event EventHandler LeftClick, RightClick;
-        public bool OnLeft;
-        public int Anchor;
+        public bool Placed { get; private set; }
 
         readonly Settings settings;
         List<Reading> items = new List<Reading>();
@@ -36,7 +33,7 @@ namespace BatteryBar
             var cp = new CreateParams();
             cp.Caption = "TaskbarWidget";
             cp.Parent = taskbar;
-            cp.Style = 0x40000000 | 0x10000000 | 0x04000000; // CHILD | VISIBLE | CLIPSIBLINGS
+            cp.Style = 0x40000000 | 0x04000000; // CHILD | CLIPSIBLINGS; shown after placement
             cp.ExStyle = 0x00080000 | 0x08000000;             // LAYERED | NOACTIVATE
             cp.Width = 1; cp.Height = 1;
             CreateHandle(cp);
@@ -199,7 +196,6 @@ namespace BatteryBar
                 }
             }
             lastX = int.MinValue;
-            Place();
         }
 
         void Push(Bitmap bmp)
@@ -218,22 +214,29 @@ namespace BatteryBar
             Native.ReleaseDC(IntPtr.Zero, screen);
         }
 
-        // Place this strip at its Anchor (set by AppContext.LayoutBars).
-        public void Place()
+        public void Place(int x)
         {
             if (Handle == IntPtr.Zero) return;
-            if ((int)(Scale() * 96) != lastDpi || LightTaskbar() != lastLight) { Render(); return; }
-            Native.RECT tb;
-            Native.GetWindowRect(Taskbar, out tb);
-            int x = OnLeft ? Anchor : Anchor - width;
-            int h = tb.Bottom - tb.Top;
-            bool moved = x != lastX || h != height;
-            if (moved || DateTime.UtcNow - lastZ > TimeSpan.FromSeconds(3))
+            if (x < 0)
             {
-                // HWND_TOP | NOACTIVATE | SHOWWINDOW (+ NOSIZE when only re-stacking)
-                Native.SetWindowPos(Handle, IntPtr.Zero, x, 0, width, height, 0x0010 | 0x0040 | (moved ? 0u : 0x0001u));
-                lastX = x; lastZ = DateTime.UtcNow;
+                if (Placed) Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0097); // HIDE, no activate/move/size/z-order
+                Placed = false;
+                return;
             }
+            if (!Placed || x != lastX || DateTime.UtcNow - lastZ > TimeSpan.FromSeconds(3))
+            {
+                Native.SetWindowPos(Handle, IntPtr.Zero, x, 0, width, height, 0x0050);
+                lastX = x;
+                lastZ = DateTime.UtcNow;
+                Placed = true;
+            }
+        }
+
+        public void RefreshAppearance()
+        {
+            Native.RECT tb;
+            if (Native.GetWindowRect(Taskbar, out tb) && ((int)(Scale() * 96) != lastDpi ||
+                LightTaskbar() != lastLight || tb.Bottom - tb.Top != height)) Render();
         }
 
         // Right edge of the tray area, taskbar-relative: the anchor for

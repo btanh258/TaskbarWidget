@@ -147,12 +147,21 @@ namespace BatteryBar
         void DownloadAndApply(string url, string version)
         {
             string target = Application.ExecutablePath;
-            string tmpDir = Path.GetTempPath();
+            // Elevated updates must keep both the payload and the replacement
+            // script inside the protected installation until they finish.
+            if (PawnIo.IsAdmin() && !StartupTask.IsProtectedCopy)
+            {
+                app.UiBeginInvoke(delegate { MessageBox.Show("Open the installed widget without elevation to apply this update.", "Taskbar Widget"); });
+                return;
+            }
+            string parent = StartupTask.IsProtectedCopy ? StartupTask.DirectoryPath : Path.GetTempPath();
+            string tmpDir = Path.Combine(parent, "update-" + Guid.NewGuid().ToString("N"));
             string tmpExe = Path.Combine(tmpDir, "TaskbarWidget-new.exe");
             string bat = Path.Combine(tmpDir, "TaskbarWidget-update.bat");
             try
             {
                 ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                Directory.CreateDirectory(tmpDir);
                 var req = (HttpWebRequest)WebRequest.Create(url);
                 req.Method = "GET";
                 req.UserAgent = "TaskbarWidget";
@@ -176,8 +185,6 @@ namespace BatteryBar
                 }
                 string script =
                     "@echo off\r\n" +
-                    "set \"NEW=" + tmpExe + "\"\r\n" +
-                    "set \"TARGET=" + target + "\"\r\n" +
                     "set /a n=0\r\n" +
                     ":retry\r\n" +
                     "copy /Y \"%NEW%\" \"%TARGET%\" >nul 2>&1\r\n" +
@@ -187,12 +194,19 @@ namespace BatteryBar
                     "ping 127.0.0.1 -n 2 >nul\r\n" +
                     "goto retry\r\n" +
                     ":done\r\n" +
-                    "start \"\" \"%TARGET%\"\r\n" +
-                    "del \"%NEW%\" >nul 2>&1\r\n" +
+                    "start \"\" /d \"%TARGET_DIR%\" \"%TARGET%\"\r\n" +
                     ":fail\r\n" +
-                    "(goto) 2>nul & del \"%~f0\"\r\n";
+                    "del \"%NEW%\" >nul 2>&1\r\n" +
+                    "cd /d \"%SystemRoot%\"\r\n" +
+                    "(goto) 2>nul & del \"%UPDATE_SCRIPT%\" & rd \"%STAGE%\"\r\n";
                 File.WriteAllText(bat, script);
-                var psi = new ProcessStartInfo("cmd.exe", "/c \"" + bat + "\"");
+                var psi = new ProcessStartInfo(Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d /v:off /c TaskbarWidget-update.bat");
+                psi.WorkingDirectory = tmpDir;
+                psi.EnvironmentVariables["NEW"] = tmpExe;
+                psi.EnvironmentVariables["TARGET"] = target;
+                psi.EnvironmentVariables["TARGET_DIR"] = Path.GetDirectoryName(target);
+                psi.EnvironmentVariables["UPDATE_SCRIPT"] = bat;
+                psi.EnvironmentVariables["STAGE"] = tmpDir;
                 psi.CreateNoWindow = true;
                 psi.UseShellExecute = false;
                 Process.Start(psi);
@@ -201,7 +215,7 @@ namespace BatteryBar
             catch (Exception e)
             {
                 Log("update failed: " + e.Message);
-                try { File.Delete(tmpExe); } catch { }
+                try { File.Delete(tmpExe); File.Delete(bat); Directory.Delete(tmpDir); } catch { }
                 app.UiBeginInvoke(delegate
                 {
                     MessageBox.Show("Couldn't install the update: " + e.Message + "\n\nYou can still update manually from " + Program.Repo,

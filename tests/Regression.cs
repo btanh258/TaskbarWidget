@@ -1,0 +1,170 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Diagnostics;
+using System.Linq;
+using System.Reflection;
+using System.Runtime.Serialization;
+using System.Windows.Forms;
+
+namespace BatteryBar
+{
+    static class Regression
+    {
+        static void Check(bool ok, string message)
+        {
+            if (!ok) throw new Exception(message);
+        }
+
+        [STAThread]
+        static int Main()
+        {
+            try
+            {
+                DefaultLayout();
+                Layout();
+                Temperatures();
+                NetworkCounters();
+                FreshnessAndScroll();
+                TaskDefinition();
+                Console.WriteLine("PASS: default and saved layouts, taskbar layout, SSD descriptors, network counters, expiry, scrolling, and startup task definition");
+                return 0;
+            }
+            catch (Exception e) { Console.Error.WriteLine(e); return 1; }
+        }
+
+        static void DefaultLayout()
+        {
+            string path = System.IO.Path.Combine(System.IO.Path.GetTempPath(), Guid.NewGuid().ToString("N") + ".txt");
+            try
+            {
+                var fresh = Settings.Load(path);
+                Check(fresh.ShowSystem && fresh.SysLeft && fresh.ShowBluetooth && !fresh.BtLeft, "First-run cluster positions");
+                Check(fresh.Hidden.SetEquals(new[] { "sys:disk", "sys:ssd", "sys:gpuclk", "sys:memclk" }), "First-run metrics");
+
+                System.IO.File.WriteAllText(path, "sysleft\t0\nbtleft\t1\nhide\tsys:vram\n");
+                var saved = Settings.Load(path);
+                Check(!saved.SysLeft && saved.BtLeft && saved.Hidden.SetEquals(new[] { "sys:vram" }), "Saved layout overrides");
+            }
+            finally { System.IO.File.Delete(path); }
+        }
+
+        static void Layout()
+        {
+            const int tray = 800, gap = 6;
+            var buttons = new List<Rectangle> { new Rectangle(300, 0, 200, 1) };
+            var both = TaskbarSpace.Fit(buttons, tray, 0, gap, 100, true, 250, false);
+            Check(both.SequenceEqual(new[] { 0, 550 }), "Preferred anchors");
+            buttons[0] = new Rectangle(0, 0, 600, 1);
+            var crowded = TaskbarSpace.Fit(buttons, tray, 0, gap, 100, true, 250, false);
+            Check(crowded[0] >= 606 && crowded[1] == -1, "Relocate and overflow separately");
+            buttons[0] = new Rectangle(0, 0, 800, 1);
+            Check(TaskbarSpace.Fit(buttons, tray, 0, gap, 100, true, 250, false).All(x => x == -1), "Full taskbar");
+            buttons.Clear();
+            var restored = TaskbarSpace.Fit(buttons, tray, 0, gap, 100, false, 250, false);
+            Check(restored.SequenceEqual(new[] { 444, 550 }), "Restore both in requested order");
+            var random = new Random(27);
+            for (int sample = 0; sample < 500; sample++)
+            {
+                buttons.Clear();
+                for (int x = random.Next(100); x < tray; x += random.Next(30, 160))
+                    buttons.Add(new Rectangle(x, 0, random.Next(15, 90), 1));
+                int[] widths = { random.Next(20, 210), random.Next(20, 350) };
+                var pos = TaskbarSpace.Fit(buttons, tray, random.Next(200), gap, widths[0], sample % 2 == 0, widths[1], sample % 3 == 0);
+                for (int i = 0; i < 2; i++)
+                    if (pos[i] >= 0)
+                    {
+                        Check(pos[i] + widths[i] <= tray, "Tray collision");
+                        foreach (var box in buttons)
+                            Check(pos[i] + widths[i] <= box.Left - gap || pos[i] >= box.Right + gap, "App button collision");
+                    }
+                if (pos.All(x => x >= 0)) Check(pos[0] + widths[0] + gap <= pos[1] || pos[1] + widths[1] + gap <= pos[0], "Strip collision");
+            }
+        }
+
+        static void Temperatures()
+        {
+            byte[] descriptor = new byte[56];
+            descriptor[12] = 2;
+            descriptor[24] = 1; descriptor[26] = 63;
+            descriptor[40] = 0; descriptor[42] = 46;
+            double temp;
+            Check(SystemMonitor.TryTemperatureDescriptor(descriptor, 56, out temp) && temp == 46, "Composite sensor");
+            Check(SystemMonitor.TryTemperatureDescriptor(descriptor, 40, out temp) && temp == 63, "Incomplete final entry");
+            Check(!SystemMonitor.TryTemperatureDescriptor(descriptor, 24, out temp), "Missing entries");
+            Check(!SystemMonitor.TryTemperatureDescriptor(descriptor, 57, out temp), "Invalid returned length");
+        }
+
+        static void NetworkCounters()
+        {
+            const string category = "Network Interface", counter = "Bytes Received/sec";
+            var names = new PerformanceCounterCategory(category).GetInstanceNames();
+            if (names.Length == 0) { Console.WriteLine("Network counter check skipped: no interfaces"); return; }
+            var map = new Dictionary<string, PerformanceCounter>();
+            var active = new HashSet<string> { names[0] };
+            try
+            {
+                SystemMonitor.SyncCounters(map, category, counter, active);
+                var first = map[names[0]];
+                SystemMonitor.SyncCounters(map, category, counter, active);
+                Check(ReferenceEquals(first, map[names[0]]), "Active network counter was reset");
+                SystemMonitor.SyncCounters(map, category, counter, new HashSet<string>());
+                Check(map.Count == 0, "Disconnected adapter was retained");
+                SystemMonitor.SyncCounters(map, category, counter, active);
+                Check(!ReferenceEquals(first, map[names[0]]), "Reconnected adapter was not renewed");
+            }
+            finally { foreach (var item in map.Values) item.Dispose(); }
+        }
+
+        const BindingFlags Hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+        static void FreshnessAndScroll()
+        {
+            // Build only the UI model. Do not start pollers, install, or write user settings.
+            var app = (AppContext)FormatterServices.GetUninitializedObject(typeof(AppContext));
+            var settings = new Settings();
+            var latest = new Dictionary<string, Reading>();
+            var seen = new Dictionary<string, DateTime>();
+            typeof(AppContext).GetField("Latest").SetValue(app, latest);
+            typeof(AppContext).GetField("Settings").SetValue(app, settings);
+            typeof(AppContext).GetField("seen", Hidden).SetValue(app, seen);
+            foreach (string key in new[] { "sys:cpu", "mouse" })
+            {
+                latest[key] = new Reading { Key = key, Name = key, Kind = key == "mouse" ? "mouse" : "cpu" };
+                seen[key] = DateTime.UtcNow.AddSeconds(-10);
+            }
+            Check(app.Fresh().Single().Key == "mouse", "System and Bluetooth expiry");
+            for (int i = 0; i < 40; i++) settings.Names["device" + i] = "Device " + i;
+            using (var form = new Flyout(app))
+            {
+                var t = typeof(Flyout);
+                t.GetMethod("Relayout", Hidden).Invoke(form, null);
+                Check(Screen.PrimaryScreen.WorkingArea.Contains(form.Bounds), "Long panel outside working area");
+                var scroll = (VScrollBar)t.GetField("scroll", Hidden).GetValue(form);
+                int end = scroll.Maximum - scroll.LargeChange + 1;
+                Check(end > 0, "Missing scroll range");
+                t.GetMethod("ScrollBy", Hidden).Invoke(form, new object[] { int.MaxValue });
+                Check(scroll.Value == end, "Last device not reachable");
+                t.GetField("settingsPage", Hidden).SetValue(form, true);
+                t.GetField("s", Hidden).SetValue(form, 2f);
+                t.GetMethod("Relayout", Hidden).Invoke(form, null);
+                Check(Screen.PrimaryScreen.WorkingArea.Contains(form.Bounds) && scroll.Maximum >= scroll.LargeChange, "Scaled Settings viewport");
+            }
+        }
+
+        static void TaskDefinition()
+        {
+            // Construct the native definition in memory without registering or running a task.
+            dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            service.Connect();
+            dynamic task = StartupTask.Definition(service);
+            Check((string)task.Actions.Item(1).Path == StartupTask.Exe, "Task target");
+            Check((string)task.Actions.Item(1).WorkingDirectory == StartupTask.DirectoryPath, "Task working directory");
+            var xml = new System.Xml.XmlDocument();
+            xml.LoadXml((string)task.XmlText);
+            var ns = new System.Xml.XmlNamespaceManager(xml.NameTable);
+            ns.AddNamespace("t", xml.DocumentElement.NamespaceURI);
+            Check((int)task.Principal.RunLevel == 1 && xml.SelectSingleNode("//t:LogonTrigger/t:UserId", ns).InnerText == StartupTask.UserSid, "Task principal");
+            Check(!StartupTask.IsProtectedCopy && !Program.IsInstalledCopy, "Test must run outside install directories");
+        }
+    }
+}

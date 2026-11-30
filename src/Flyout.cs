@@ -25,6 +25,8 @@ namespace BatteryBar
 
         readonly AppContext app;
         readonly List<Hit> hits = new List<Hit>();
+        readonly VScrollBar scroll = new VScrollBar();
+        int bodyHitStart;
         readonly Timer toastTimer = new Timer();
         bool settingsPage;
         float s = 1;
@@ -38,6 +40,9 @@ namespace BatteryBar
         public Flyout(AppContext app)
         {
             this.app = app;
+            Controls.Add(scroll);
+            scroll.Visible = false;
+            scroll.ValueChanged += delegate { hits.Clear(); Invalidate(); };
             Text = "Taskbar Widget";
             FormBorderStyle = FormBorderStyle.None;
             ShowInTaskbar = false;
@@ -60,11 +65,12 @@ namespace BatteryBar
         public void Open(bool settings)
         {
             settingsPage = settings;
+            scroll.Value = 0;
             bool light = Bar.LightTaskbar();
             t = light
                 ? new Theme { Bg = C(0xF9F9F9), Hover = C(0xEAEAEA), Card = C(0xEFEFEF), Text = C(0x1A1A1A), Sub = C(0x5F5F5F), Track = C(0xD6D6D6), Fill = C(0x1A1A1A), Line = C(0xDDDDDD), Warn = C(0xB45309) }
                 : new Theme { Bg = C(0x2B2B2B), Hover = C(0x3A3A3A), Card = C(0x353535), Text = C(0xFFFFFF), Sub = C(0xA8A8A8), Track = C(0x4D4D4D), Fill = C(0xFFFFFF), Line = C(0x3F3F3F), Warn = C(0xF59E0B) };
-            float ns = app.Scale();
+            float ns = Math.Min(app.Scale(), Screen.PrimaryScreen.WorkingArea.Width / (W + 24));
             if (fTitle == null || ns != s) { s = ns; MakeFonts(); }
             if (!IsHandleCreated) CreateHandle();
             int dark = light ? 0 : 1, round = 2;
@@ -88,7 +94,23 @@ namespace BatteryBar
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape) Hide();
+            if (scroll.Visible && (e.KeyCode == Keys.PageUp || e.KeyCode == Keys.PageDown))
+            {
+                ScrollBy(e.KeyCode == Keys.PageUp ? -scroll.LargeChange : scroll.LargeChange);
+                e.Handled = true;
+            }
             base.OnKeyDown(e);
+        }
+
+        void ScrollBy(int pixels)
+        {
+            scroll.Value = Math.Max(0, Math.Min(scroll.Maximum - scroll.LargeChange + 1, scroll.Value + pixels));
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            if (scroll.Visible) ScrollBy((int)(-e.Delta * RowH * s / 120));
+            else base.OnMouseWheel(e);
         }
 
         public void Refill() { if (Visible) { Relayout(); Invalidate(); } }
@@ -160,9 +182,19 @@ namespace BatteryBar
             wa = scr.WorkingArea;
             int gap = (int)(12 * s);
             int x = Math.Max(wa.Left + gap, Math.Min(wa.Right - w - gap, cx - w / 2));
-            int y = wa.Bottom - hh - gap;
-            if (wa.Bottom == scr.Bounds.Bottom && app.BarRect(out br)) y = br.Top - hh - gap; // auto-hide taskbar
-            Bounds = new Rectangle(x, y, w, hh);
+            int bottom = wa.Bottom - gap;
+            if (wa.Bottom == scr.Bounds.Bottom && app.BarRect(out br) && br.Top > wa.Top)
+                bottom = Math.Min(bottom, br.Top - gap);
+            int visible = Math.Min(hh, Math.Max(1, bottom - wa.Top - gap));
+            Bounds = new Rectangle(x, bottom - visible, w, visible);
+            int header = (int)(Header * s);
+            int page = Math.Max(1, visible - header);
+            scroll.Bounds = new Rectangle(w - Math.Max(8, (int)(12 * s)), header, Math.Max(8, (int)(12 * s)), page);
+            scroll.LargeChange = page;
+            scroll.Maximum = Math.Max(page, hh - header) - 1;
+            scroll.SmallChange = Math.Max(1, (int)(24 * s));
+            scroll.Value = Math.Min(scroll.Value, hh - visible);
+            scroll.Visible = visible < hh;
         }
 
         // ---------- painting ----------
@@ -175,8 +207,29 @@ namespace BatteryBar
             g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
             g.Clear(t.Bg);
             hits.Clear();
-            try { if (settingsPage) PaintSettings(g); else PaintDevices(g); }
+            var state = g.Save();
+            var pointer = mouse;
+            try
+            {
+                if (settingsPage) PaintSettings(g); else PaintDevices(g);
+                var viewport = new RectangleF(0, Header * s, ClientSize.Width, Math.Max(0, ClientSize.Height - Header * s));
+                for (int i = bodyHitStart; i < hits.Count; i++)
+                {
+                    var box = hits[i].R;
+                    box.Offset(0, -scroll.Value);
+                    hits[i].R = RectangleF.Intersect(box, viewport);
+                }
+            }
             catch (Exception ex) { try { System.IO.File.AppendAllText(System.IO.Path.Combine(Settings.Dir, "last-check.txt"), "flyout paint failed: " + ex + Environment.NewLine); } catch { } }
+            finally { mouse = pointer; g.Restore(state); }
+        }
+
+        void BeginBody(Graphics g)
+        {
+            bodyHitStart = hits.Count;
+            g.SetClip(new RectangleF(0, Header * s, ClientSize.Width, Math.Max(0, ClientSize.Height - Header * s)));
+            g.TranslateTransform(0, -scroll.Value);
+            mouse = mouse.Y < Header * s ? new Point(-1, -1) : new Point(mouse.X, mouse.Y + scroll.Value);
         }
 
         float X(float v) { return v * s; }
@@ -227,9 +280,10 @@ namespace BatteryBar
         void PaintDevices(Graphics g)
         {
             Draw(g, "Taskbar", fTitle, t.Text, Rf(Pad, 0, 200, Header), StringAlignment.Near, StringAlignment.Center);
-            GlyphButton(g, Rf(W - Pad - 32, 12, 32, 32), "", () => { settingsPage = true; });          // settings
+            GlyphButton(g, Rf(W - Pad - 32, 12, 32, 32), "", () => { settingsPage = true; scroll.Value = 0; });          // settings
             GlyphButton(g, Rf(W - Pad - 68, 12, 32, 32), "", () => { app.Refresh(); ShowToast("Checking..."); }); // refresh
 
+            BeginBody(g);
             var rows = Rows();
             float y = Header;
             if (rows.Count == 0)
@@ -337,8 +391,9 @@ namespace BatteryBar
 
         void PaintSettings(Graphics g)
         {
-            GlyphButton(g, Rf(Pad - 6, 12, 32, 32), "", () => { settingsPage = false; });
+            GlyphButton(g, Rf(Pad - 6, 12, 32, 32), "", () => { settingsPage = false; scroll.Value = 0; });
             Draw(g, "Settings", fTitle, t.Text, Rf(Pad + 32, 0, 200, Header), StringAlignment.Near, StringAlignment.Center);
+            BeginBody(g);
             var S = app.Settings;
             float y = Header;
 
@@ -387,8 +442,8 @@ namespace BatteryBar
             Pill(g, Rf(Pad + 2 * (bw + 8), y, bw, 36), "Uninstall", () =>
             {
                 if (MessageBox.Show("Remove Taskbar Widget from this PC?", "Taskbar Widget", MessageBoxButtons.YesNo, MessageBoxIcon.Question) != DialogResult.Yes) return;
-                Installer.Uninstall();
-                app.ExitThread();
+                try { Installer.Uninstall(); app.ExitThread(); }
+                catch (Exception e) { MessageBox.Show(e.Message, "Taskbar Widget", MessageBoxButtons.OK, MessageBoxIcon.Warning); }
             });
             y += 48;
             Pill(g, Rf(Pad, y, W - 2 * Pad, 36), "Check for updates", () =>
