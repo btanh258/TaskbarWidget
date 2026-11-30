@@ -30,6 +30,7 @@ namespace BatteryBar
                 NetworkCounters();
                 GpuSamples();
                 RadeonPower();
+                RadeonTemperature();
                 FreshnessAndScroll();
                 TaskDefinition();
                 Console.WriteLine("PASS: default and saved layouts, taskbar layout, SSD descriptors, GPU and network counters, expiry, scrolling, and startup task definition");
@@ -235,6 +236,8 @@ namespace BatteryBar
             var baseline = EngineSamples(names, 1, 1, 1, 1);
             string adapter;
             Check(SystemMonitor.BusiestEngine(null, baseline, out adapter) == 0 && adapter != null, "GPU warm-up");
+            Check(SystemMonitor.BusiestEngine(baseline, EngineSamples(names, 0, 0, 0, 0), out adapter, b) == 0 &&
+                adapter == b, "Equal load keeps the previously selected GPU");
             var current = EngineSamples(names, 30, 40, 65, 60);
             Check(SystemMonitor.BusiestEngine(baseline, current, out adapter) == 70 && adapter == a, "GPU process sum per adapter and engine");
             Check(SystemMonitor.BusiestEngine(baseline, EngineSamples(names, 60, 60, 5, 90), out adapter) == 100, "GPU clamp");
@@ -269,21 +272,28 @@ namespace BatteryBar
         {
             var apu = new AdlAdapterInfo { Name = "APU", Bus = 1, Present = 1 };
             var rx = new AdlAdapterInfo { Name = "Radeon RX 560X", Pnp = "PCI-RX", Bus = 5, Index = 7, Exist = 1 };
-            var cards = new[] { apu, rx };
+            var alias = rx;
+            alias.Index = 11;
+            var otherFunction = rx;
+            otherFunction.Function = 1;
+            otherFunction.Index = 12;
+            var cards = new[] { apu, rx, alias };
             Check(SystemMonitor.MatchAdlAdapter(cards, "pci-rx", null) == 1, "Match the discrete adapter by Windows ID");
             Check(SystemMonitor.MatchAdlAdapter(cards, null, rx.Name) == 1, "Match the displayed Radeon by name");
             Check(SystemMonitor.MatchAdlAdapter(cards, null, null) < 0, "Avoid guessing between physical adapters");
+            var alternates = SystemMonitor.MatchingAdlAliases(new[] { apu, rx, alias, otherFunction, alias }, 1);
+            Check(alternates.SequenceEqual(new[] { alias.Index }), "Only distinct indices for the same PCI function may be used");
             var monitor = new SystemMonitor();
             var type = typeof(SystemMonitor);
             type.GetField("adlCtx", Hidden).SetValue(monitor, new IntPtr(1));
             type.GetField("adlIndex", Hidden).SetValue(monitor, rx.Index);
-            int status = 0, raw = 3200, calls = 0;
+            int status = 0, raw = 3200, calls = 0, powerType = 0;
             AdlCurrentPowerFn read = delegate(IntPtr ctx, int adapter, int sensor, out int value)
             {
-                Check(adapter == rx.Index && sensor == 0, "Overdrive request targets ASIC on the selected adapter");
+                Check(adapter == rx.Index, "Overdrive request targets the selected adapter");
                 calls++;
                 value = raw;
-                return status;
+                return sensor == powerType ? status : -1;
             };
             type.GetField("adlCurrentPower", Hidden).SetValue(monitor, read);
             double watts;
@@ -293,6 +303,10 @@ namespace BatteryBar
             Check(((string)type.GetField("gpuPowerWhy", Hidden).GetValue(monitor)).Contains("status -8"), "Driver status in diagnostics");
             status = 0; raw = 0;
             Check(!monitor.AdlPower(out watts), "No artificial watts from an empty reading");
+            powerType = 3; raw = 3456;
+            Check(monitor.AdlPower(out watts) && watts == 13.5 &&
+                ((string)type.GetField("gpuPowerSrc", Hidden).GetValue(monitor)).EndsWith("chip"), "Use chip power if total power is unavailable");
+            int legacyCalls = calls;
             AdlPmLogFn pm = delegate(IntPtr ctx, int adapter, IntPtr buffer)
             {
                 System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 4 + 23 * 8, 1);
@@ -300,7 +314,26 @@ namespace BatteryBar
                 return 0;
             };
             type.GetField("adlPmLog", Hidden).SetValue(monitor, pm);
-            Check(monitor.AdlPower(out watts) && watts == 17 && calls == 3, "PMLog succeeds without polling Overdrive");
+            Check(monitor.AdlPower(out watts) && watts == 17 && calls == legacyCalls, "PMLog succeeds without polling Overdrive");
+
+            var aliasedMonitor = new SystemMonitor();
+            type.GetField("adlCtx", Hidden).SetValue(aliasedMonitor, new IntPtr(1));
+            type.GetField("adlIndex", Hidden).SetValue(aliasedMonitor, rx.Index);
+            type.GetField("adlAlternates", Hidden).SetValue(aliasedMonitor, alternates);
+            int pmQueries = 0;
+            AdlPmLogFn aliasedPm = delegate(IntPtr ctx, int adapter, IntPtr buffer)
+            {
+                pmQueries++;
+                if (adapter == alias.Index)
+                {
+                    System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 4 + 23 * 8, 1);
+                    System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 8 + 23 * 8, 19);
+                }
+                return 0;
+            };
+            type.GetField("adlPmLog", Hidden).SetValue(aliasedMonitor, aliasedPm);
+            Check(aliasedMonitor.AdlPower(out watts) && watts == 19 &&
+                aliasedMonitor.AdlPower(out watts) && pmQueries == 2, "Use PMLog from an alternate index and sample each index only once");
 
             int clockCalls = 0;
             status = 0;
@@ -323,6 +356,49 @@ namespace BatteryBar
             Check(Flyout.MissingReadingLabel("gpupower") == "No reading available" &&
                 Flyout.MissingReadingLabel("gpuclk") == "No reading available" &&
                 Flyout.MissingReadingLabel("mouse") == "Not connected", "Missing sensor data uses a system status");
+        }
+
+        static void RadeonTemperature()
+        {
+            var monitor = new SystemMonitor();
+            var type = typeof(SystemMonitor);
+            type.GetField("adlTried", Hidden).SetValue(monitor, true);
+            type.GetField("adlCtx", Hidden).SetValue(monitor, new IntPtr(1));
+            type.GetField("adlIndex", Hidden).SetValue(monitor, 3);
+            AdlPmLogFn pm = delegate(IntPtr ctx, int adapter, IntPtr buffer)
+            {
+                System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 4 + 8 * 8, 1);
+                System.Runtime.InteropServices.Marshal.WriteInt32(buffer, 8 + 8 * 8, 44);
+                return 0;
+            };
+            int nStatus = 0, legacyRaw = 46875, legacyCalls = 0;
+            AdlTemperatureNFn odn = delegate(IntPtr ctx, int adapter, int sensor, out int temp)
+            {
+                Check(adapter == 3 && sensor == 1, "Ask Overdrive N for the selected adapter's edge temperature");
+                temp = 52375;
+                return nStatus;
+            };
+            AdlTemperature5Fn od5 = delegate(IntPtr ctx, int adapter, int controller, ref AdlTemperature temp)
+            {
+                Check(adapter == 3 && controller == 0 && temp.Size == 8, "Overdrive 5 temperature ABI");
+                legacyCalls++;
+                temp.Value = legacyRaw;
+                return 0;
+            };
+            type.GetField("adlPmLog", Hidden).SetValue(monitor, pm);
+            type.GetField("adlTemperatureN", Hidden).SetValue(monitor, odn);
+            type.GetField("adlTemperature5", Hidden).SetValue(monitor, od5);
+            double celsius;
+            string source;
+            Check(monitor.AdlTemp(out celsius, out source) && celsius == 44 && source == "ADL PMLog edge", "Prefer a valid PMLog reading");
+            type.GetField("adlPmLog", Hidden).SetValue(monitor, null);
+            Check(monitor.AdlTemp(out celsius, out source) && celsius == 52.375 && source == "ADL Overdrive N" && legacyCalls == 0,
+                "Overdrive N supplies a temperature even without PMLog");
+            nStatus = -1;
+            Check(monitor.AdlTemp(out celsius, out source) && celsius == 46.875 && source == "ADL Overdrive 5",
+                "Overdrive 5 supplies temperature when Overdrive N fails");
+            legacyRaw = 0;
+            Check(!monitor.AdlTemp(out celsius, out source) && celsius == 0 && source == null, "Reject a missing temperature");
         }
 
         static void FreshnessAndScroll()

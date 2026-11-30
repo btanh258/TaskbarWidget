@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.34
+# Taskbar Widget 1.2.35
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.35
+
+Widget thử AMD Overdrive N và Overdrive 5 nếu PMLog thiếu nhiệt độ Radeon. Khi thiếu công suất, widget thử thêm các phép đo watt của Overdrive 6 và những chỉ số ADL khác của cùng card. Đường đọc nhiệt độ qua Windows mở lại bộ điều hợp khi GPU hoạt động thay đổi. Lệnh `--dump` ghi nguồn số đo hoặc trạng thái từng đường đọc khi thiếu dữ liệu.
 
 ## Có gì mới trong 1.2.34
 
@@ -435,7 +439,9 @@ diagnostics giờ copy cả log pin lẫn log hệ thống.
 | SSD temp | `IOCTL_STORAGE_QUERY_PROPERTY` trên ổ chứa Windows |
 | Disk util | `100 - PDH \PhysicalDisk(*)\% Idle Time` trên ổ chứa Windows |
 | CPU temp | PawnIO (MSR Intel / SMN AMD) nếu driver PawnIO đã được cài; nếu không, fallback PDH Thermal Zone (kém chính xác hơn) |
-| GPU temp / power / clock | NVML (`nvml.dll`) — chủ yếu card NVIDIA |
+| GPU temp | AMD ADL (PMLog, Overdrive N, Overdrive 5), D3DKMT hoặc NVIDIA NVML |
+| GPU power | NVIDIA NVML hoặc AMD ADL (PMLog, Overdrive 6) |
+| GPU / VRAM clock | NVIDIA NVML hoặc AMD ADL (PMLog, Overdrive N) |
 | Ngưỡng nóng | CPU/GPU ≥ 80°C `Hot`, ≥ 90°C `Very hot`; SSD ≥ 65°C / ≥ 75°C |
 
 Chỉ số nào không đọc được sensor thì **không hiện** (giống TraySense),
