@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.31
+# Taskbar Widget 1.2.32
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.32
+
+Cụm Devices bên trái chờ hai lần đo liên tiếp trước khi dịch vào khoảng trống mới. Mỗi thiết bị có chỗ cố định cho phần trăm pin và dấu sạc. Panel mở tại vị trí bấm và giữ nguyên vị trí ngang khi số liệu cập nhật.
 
 ## Có gì mới trong 1.2.31
 

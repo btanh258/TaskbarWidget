@@ -13,7 +13,7 @@ namespace BatteryBar
 {
     static class Program
     {
-        public const string Version = "1.2.31";
+        public const string Version = "1.2.32";
         public const string Repo = "https://github.com/btanh258/TaskbarWidget";
         const string MutexName = "TaskbarWidget.Single";
         public const string ShowEvent = "TaskbarWidget.ShowSettings";
@@ -693,7 +693,11 @@ namespace BatteryBar
                 UiBeginInvoke(delegate
                 {
                     measuring = false;
-                    if (space != null) taskbarSpace = space;
+                    if (space != null)
+                    {
+                        space.ConfirmVacatedSpace(taskbarSpace);
+                        taskbarSpace = space;
+                    }
                     LayoutBars();
                 });
             });
@@ -758,7 +762,8 @@ namespace BatteryBar
         void ToggleFlyout()
         {
             if (form != null && !form.IsDisposed && (form.Visible || DateTime.UtcNow - form.HiddenAt < TimeSpan.FromMilliseconds(400))) { form.Hide(); return; }
-            ShowSettings();
+            if (form == null || form.IsDisposed) form = new Flyout(this);
+            form.Open(false, Cursor.Position);
         }
 
         public float Scale()

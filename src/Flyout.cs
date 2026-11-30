@@ -29,6 +29,7 @@ namespace BatteryBar
         int bodyHitStart;
         readonly Timer toastTimer = new Timer();
         bool settingsPage;
+        Point? openAnchor;
         float s = 1;
         Point mouse = new Point(-1, -1);
         Theme t;
@@ -62,9 +63,13 @@ namespace BatteryBar
 
         // ---------- open / close ----------
 
-        public void Open(bool settings)
+        public void Open(bool settings, Point? click = null)
         {
             settingsPage = settings;
+            Native.RECT bars;
+            openAnchor = click;
+            if (!openAnchor.HasValue && app.BarRect(out bars))
+                openAnchor = new Point((bars.Left + bars.Right) / 2, bars.Top);
             scroll.Value = 0;
             bool light = Bar.LightTaskbar();
             t = light
@@ -175,11 +180,10 @@ namespace BatteryBar
                 h = Header + (n == 0 ? 92 : n * RowH + (both ? 56 : 0)) + Footer;
             }
             int w = (int)(W * s), hh = (int)(h * s);
-            Rectangle wa = Screen.PrimaryScreen.WorkingArea;
+            var scr = openAnchor.HasValue ? Screen.FromPoint(openAnchor.Value) : Screen.PrimaryScreen;
+            Rectangle wa = scr.WorkingArea;
+            int cx = openAnchor.HasValue ? openAnchor.Value.X : wa.Right - w / 2;
             Native.RECT br;
-            int cx = app.BarRect(out br) ? (br.Left + br.Right) / 2 : wa.Right - w / 2;
-            var scr = Screen.FromPoint(new Point(cx, app.BarRect(out br) ? br.Top : wa.Bottom - 1));
-            wa = scr.WorkingArea;
             int gap = (int)(12 * s);
             int x = Math.Max(wa.Left + gap, Math.Min(wa.Right - w - gap, cx - w / 2));
             int bottom = wa.Bottom - gap;

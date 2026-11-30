@@ -117,6 +117,9 @@ namespace BatteryBar
                 foreach (var r in shown)
                     parts.Add(new object[] { r.Text != null ? "" : r.Kind, r.Charging && r.Text == null, r.Text ?? (r.Pct + (settings.PercentSign ? "%" : "")), r.Text != null, r.Alert > 0 });
                 float sepW = mg.MeasureString(" | ", textFont, 1000, fmt).Width;
+                float batteryTextWidth = shown.Count > 0 && shown[0].Text == null
+                    ? mg.MeasureString(settings.PercentSign ? "100%" : "100", textFont, 1000, fmt).Width : 0;
+                float boltWidth = batteryTextWidth > 0 ? mg.MeasureString("", boltFont, 1000, fmt).Width : 0;
                 float pipeW = mg.MeasureString("|", textFont, 1000, fmt).Width;
                 PrefixWidths = new int[parts.Count + 1];
                 float w = pad;
@@ -130,7 +133,7 @@ namespace BatteryBar
                     bool isIcon = !(bool)p[3] && ((string)p[0]).Length > 1;
                     float gw = isIcon ? iconH : mg.MeasureString((string)p[0], glyphFont, 1000, fmt).Width;
                     float ggap = gw <= 0 ? 0 : gap;
-                    float bw = (bool)p[1] ? mg.MeasureString("", boltFont, 1000, fmt).Width : 0;
+                    float bw = (bool)p[1] ? boltWidth : 0;
                     float lw = 0, tw;
                     if ((bool)p[3])
                     {
@@ -142,6 +145,12 @@ namespace BatteryBar
                         tw = mg.MeasureString(rest, textFont, 1000, fmt).Width;
                     }
                     else tw = mg.MeasureString((string)p[2], textFont, 1000, fmt).Width;
+                    if (isIcon)
+                    {
+                        // Reserve the same width for every battery level and charge
+                        // state so a digit or a bolt cannot move the next device.
+                        tw = Math.Max(tw, batteryTextWidth + boltWidth - bw);
+                    }
                     widths.Add(new[] { gw, ggap, bw, lw, tw });
                     if (widths.Count > 1) w += sepW + itemGap;
                     w += gw + ggap + bw + lw + tw;

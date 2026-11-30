@@ -24,6 +24,7 @@ namespace BatteryBar
                 DefaultLayout();
                 Layout();
                 StartMenuLayout();
+                StableDeviceAnchor();
                 RenderPartialStrip();
                 Temperatures();
                 NetworkCounters();
@@ -113,6 +114,34 @@ namespace BatteryBar
             }
         }
 
+        static void StableDeviceAnchor()
+        {
+            var hwnd = new IntPtr(1);
+            var bounds = new Native.RECT { Left = -1200, Right = 0, Bottom = 48 };
+            var devices = new[] { 0, 60, 130 };
+            foreach (bool sysLeft in new[] { true, false })
+                foreach (int metricWidth in new[] { 60, 65, 60 })
+                {
+                    var fit = TaskbarSpace.FitItems(new List<Rectangle>(), 200, 0, 6, devices, true,
+                        new[] { 0, metricWidth, 2 * metricWidth }, sysLeft);
+                    Check(fit.BtX == 0 && fit.BtCount == 2, "System refresh must not displace a visible device");
+                }
+            // Explorer alternates between a width that just fits the first
+            // device and one that misses by a pixel, then settles.
+            TaskbarSpace previous = null;
+            int[] edges = { 65, 66, 65, 66, 66, 65 };
+            int[] expected = { 406, 406, 406, 406, 0, 406 };
+            for (int i = 0; i < edges.Length; i++)
+            {
+                var box = Rectangle.FromLTRB(edges[i], 0, 400, 1);
+                var space = TaskbarSpace.FromButtons(hwnd, bounds, 1000, new List<Rectangle> { box });
+                space.ConfirmVacatedSpace(previous);
+                var fit = space.Place(0, 6, devices, true, new[] { 0, 90 + i }, false);
+                Check(fit.BtX == expected[i] && fit.BtCount > 0, "Stable Devices anchor during alternating measurements");
+                previous = space;
+            }
+        }
+
         static void StartMenuLayout()
         {
             var hwnd = new IntPtr(1);
@@ -151,6 +180,14 @@ namespace BatteryBar
                         if (count > 0) Check(Native.GetWindowRect(bar.Handle, out bounds) &&
                             bounds.Right - bounds.Left == widths[count], "Rendered partial strip width");
                         Check(bar.PrefixWidths.SequenceEqual(widths), "Retain full measurements for restoration");
+                    }
+                    int batteryWidth = 0;
+                    foreach (var pct in new[] { 9, 10, 99, 100 })
+                    {
+                        bar.SetItems(new List<Reading> { new Reading { Kind = "mouse", Pct = pct, Charging = pct == 10 } });
+                        int measured = bar.PrefixWidths[1];
+                        Check(batteryWidth == 0 || measured == batteryWidth, "Stable width for battery digits and charging");
+                        batteryWidth = measured;
                     }
                 }
                 finally { bar.Destroy(); }

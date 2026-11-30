@@ -14,6 +14,7 @@ namespace BatteryBar
         public readonly Native.RECT Bounds;
         public readonly int TrayLeft;
         readonly List<Rectangle> occupied;
+        List<Rectangle> recentButtons;
         public readonly DateTime Measured = DateTime.UtcNow;
 
         TaskbarSpace(IntPtr taskbar, Native.RECT bounds, int trayLeft, List<Rectangle> buttons)
@@ -62,6 +63,21 @@ namespace BatteryBar
             return new TaskbarSpace(taskbar, bounds, tray, buttons);
         }
 
+        // A newly occupied area is unsafe immediately. Require two successive
+        // Explorer measurements before moving Devices into a newly vacated gap.
+        internal void ConfirmVacatedSpace(TaskbarSpace previous)
+        {
+            if (previous == null || previous.Taskbar != Taskbar || !previous.Bounds.Equals(Bounds) ||
+                Measured - previous.Measured >= TimeSpan.FromSeconds(5)) return;
+            var combined = new List<Rectangle>(occupied);
+            var current = new HashSet<Rectangle>(occupied);
+            foreach (var box in previous.occupied)
+                if (!current.Contains(box)) combined.Add(box);
+            if (combined.Count == occupied.Count) return;
+            combined.Sort((a, b) => a.Left.CompareTo(b.Left));
+            recentButtons = combined;
+        }
+
         internal bool CanReuse(IntPtr taskbar, Native.RECT bounds, DateTime now, Func<bool> shellMenuOpen)
         {
             return taskbar == Taskbar && bounds.Equals(Bounds) &&
@@ -93,7 +109,8 @@ namespace BatteryBar
 
         public Layout Place(int offset, int gap, int[] bt, bool btLeft, int[] sys, bool sysLeft)
         {
-            return FitItems(occupied, TrayLeft, offset, gap, bt, btLeft, sys, sysLeft);
+            var buttons = btLeft && bt.Length > 1 ? recentButtons ?? occupied : occupied;
+            return FitItems(buttons, TrayLeft, offset, gap, bt, btLeft, sys, sysLeft);
         }
 
         internal static Layout FitItems(List<Rectangle> occupied, int tray, int offset, int gap,
@@ -147,7 +164,10 @@ namespace BatteryBar
             if (anchor < 0) return false;
 
             int bestCount = 0, bestGroups = 0, bestDistance = int.MaxValue;
-            for (int n = 1; n < leading.Length && leading[n] <= room; n++)
+            // A changing CPU/NET label must not evict a device from a left
+            // strip that still fits. Lay out System in the remaining space.
+            int firstCount = leadingIsBt ? Array.FindLastIndex(leading, width => width <= room) : 1;
+            for (int n = firstCount; n < leading.Length && leading[n] <= room; n++)
             {
                 int end = anchor + leading[n];
                 int otherCount = 0, otherX = -1, distance = int.MaxValue;
