@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.35
+# Taskbar Widget 1.2.36
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.36
+
+Widget chỉ vẽ lại thanh khi nội dung hoặc cách hiển thị thay đổi. Khi tắt nhóm System hoặc Bluetooth trong Settings, widget dừng quét nhóm đó lúc panel đóng và đọc lại khi mở panel.
 
 ## Có gì mới trong 1.2.35
 
@@ -420,9 +424,9 @@ Bấm biểu tượng Taskbar Widget trong khay thông báo để mở cùng pan
 | Start with Windows | on khi cài | Khởi động từ `HKCU\...\Run` hoặc qua tác vụ đăng nhập khi bật quyền admin |
 | Run as administrator | off | Bản đã cài chạy bản sao được bảo vệ trong Program Files để đọc cảm biến cần quyền admin |
 | **System refresh** | **2 sec** | Tần suất quét CPU/RAM/GPU — giống TraySense. Pin vẫn quét riêng 60s, không bị quét nhanh theo. |
-| **Show System** | on | Tắt là ẩn toàn bộ cụm hệ thống trên strip |
+| **Show System** | on | Tắt để ẩn cụm hệ thống và dừng quét cảm biến khi panel đóng. Mở panel sẽ đọc lại. |
 | **Show System On the Left** | on | Ưu tiên mép trái khi bật, cạnh khay khi tắt |
-| **Show Bluetooth devices** | on | Tắt là ẩn toàn bộ cụm pin/Bluetooth trên strip |
+| **Show Bluetooth devices** | on | Tắt để ẩn cụm pin và dừng quét thiết bị khi panel đóng. Mở panel sẽ đọc lại. |
 | **Show Bluetooth Devices On the Left** | off | Ưu tiên mép trái khi bật, cạnh khay khi tắt |
 
 Các nút Copy diagnostics / Help / Uninstall / Quit giữ nguyên. Copy

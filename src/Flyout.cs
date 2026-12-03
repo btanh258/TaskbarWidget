@@ -96,6 +96,12 @@ namespace BatteryBar
             HiddenAt = DateTime.UtcNow;
         }
 
+        protected override void OnVisibleChanged(EventArgs e)
+        {
+            base.OnVisibleChanged(e);
+            if (app != null) app.SetPanelVisible(Visible);
+        }
+
         protected override void OnKeyDown(KeyEventArgs e)
         {
             if (e.KeyCode == Keys.Escape) Hide();

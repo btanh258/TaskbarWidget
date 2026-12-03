@@ -18,7 +18,22 @@ namespace BatteryBar
         public bool Placed { get; private set; }
 
         readonly Settings settings;
-        List<Reading> items = new List<Reading>();
+        // Snapshot what the strip actually draws. Panel details can change
+        // independently, and callers can reuse and mutate a Reading.
+        struct StripItem
+        {
+            public string Kind, Text;
+            public bool Charging, Alert;
+            public bool IsSystem { get { return Kind == ""; } }
+
+            public bool SameAs(StripItem other)
+            {
+                return Kind == other.Kind && Text == other.Text && Charging == other.Charging && Alert == other.Alert;
+            }
+        }
+        static readonly StripItem Placeholder = new StripItem { Kind = "", Text = "--" };
+        readonly List<StripItem> parts = new List<StripItem> { Placeholder };
+        float renderedFontSize;
         int width = 1, height = 1, lastX = int.MinValue, lastDpi;
         bool lastLight;
         DateTime lastZ = DateTime.MinValue;
@@ -45,7 +60,27 @@ namespace BatteryBar
 
         public bool Alive { get { return Handle != IntPtr.Zero && Native.IsWindow(Handle) && Native.IsWindow(Taskbar); } }
 
-        public void SetItems(List<Reading> list) { items = list; Render(); }
+        public void SetItems(List<Reading> list)
+        {
+            int count = Math.Max(1, list.Count);
+            bool changed = parts.Count != count || renderedFontSize != settings.FontSize;
+            for (int i = 0; i < count; i++)
+            {
+                var item = Placeholder;
+                if (list.Count > 0)
+                {
+                    var r = list[i];
+                    item.Kind = r.Text == null ? r.Kind : "";
+                    item.Text = r.Text ?? (r.Pct + (settings.PercentSign ? "%" : ""));
+                    item.Charging = r.Text == null && r.Charging;
+                    item.Alert = r.Alert > 0;
+                }
+                if (i == parts.Count) parts.Add(item);
+                else if (!parts[i].SameAs(item)) { parts[i] = item; changed = true; }
+            }
+            if (parts.Count > count) parts.RemoveRange(count, parts.Count - count);
+            if (changed) Render();
+        }
 
         public static bool LightTaskbar()
         {
@@ -64,9 +99,8 @@ namespace BatteryBar
         {
             if (iconFont == null)
             {
-                iconFont = "Segoe MDL2 Assets";
-                using (var fonts = new InstalledFontCollection())
-                    foreach (var f in fonts.Families) if (f.Name == "Segoe Fluent Icons") iconFont = f.Name;
+                try { using (var family = new FontFamily("Segoe Fluent Icons")) iconFont = family.Name; }
+                catch (ArgumentException) { iconFont = "Segoe MDL2 Assets"; }
             }
             return iconFont;
         }
@@ -91,13 +125,12 @@ namespace BatteryBar
             // for a dark one (1.2.23).
             Color warnFg = lastLight ? Color.FromArgb(0xB4, 0x53, 0x09) : Color.FromArgb(0xF5, 0x9E, 0x0B);
 
-            var shown = items;
-            bool empty = shown.Count == 0;
+            renderedFontSize = settings.FontSize;
             using (var textFont = new Font("Segoe UI", settings.FontSize * s, GraphicsUnit.Pixel))
             using (var boldFont = new Font("Segoe UI", settings.FontSize * s, FontStyle.Bold, GraphicsUnit.Pixel))
             using (var glyphFont = new Font(IconFont(), settings.FontSize * 1.2f * s, GraphicsUnit.Pixel))
             using (var boltFont = new Font(IconFont(), settings.FontSize * 0.85f * s, GraphicsUnit.Pixel))
-            using (var fmt = (StringFormat)StringFormat.GenericTypographic.Clone())
+            using (var fmt = StringFormat.GenericTypographic)
             using (var measureBmp = new Bitmap(1, 1))
             using (var mg = Graphics.FromImage(measureBmp))
             {
@@ -112,12 +145,8 @@ namespace BatteryBar
                 // heading is drawn bold, the rest regular. Items are joined
                 // by " | ". Bluetooth items draw their SVG icon instead of
                 // a font glyph.
-                var parts = new List<object[]>(); // kind, bolt?, text, isSystem, alert
-                if (empty) parts.Add(new object[] { "", false, "--", false, false });
-                foreach (var r in shown)
-                    parts.Add(new object[] { r.Text != null ? "" : r.Kind, r.Charging && r.Text == null, r.Text ?? (r.Pct + (settings.PercentSign ? "%" : "")), r.Text != null, r.Alert > 0 });
                 float pipeW = mg.MeasureString("|", textFont, 1000, fmt).Width;
-                float separatorWidth = shown.Count > 0 && shown[0].Text == null
+                float separatorWidth = !parts[0].IsSystem
                     ? pipeW + 12 * s : mg.MeasureString(" | ", textFont, 1000, fmt).Width + 12 * s;
                 PrefixWidths = new int[parts.Count + 1];
                 float w = pad;
@@ -128,21 +157,21 @@ namespace BatteryBar
                     // anything else measures its glyph string as before.
                     // (A kind name is always longer than one char; the
                     // empty-state glyph and system "" are not.)
-                    bool isIcon = !(bool)p[3] && ((string)p[0]).Length > 1;
-                    float gw = isIcon ? iconH : mg.MeasureString((string)p[0], glyphFont, 1000, fmt).Width;
+                    bool isIcon = !p.IsSystem && p.Kind.Length > 1;
+                    float gw = isIcon ? iconH : mg.MeasureString(p.Kind, glyphFont, 1000, fmt).Width;
                     float ggap = gw <= 0 ? 0 : gap;
-                    float bw = (bool)p[1] ? mg.MeasureString("", boltFont, 1000, fmt).Width : 0;
+                    float bw = p.Charging ? mg.MeasureString("", boltFont, 1000, fmt).Width : 0;
                     float lw = 0, tw;
-                    if ((bool)p[3])
+                    if (p.IsSystem)
                     {
-                        string t = (string)p[2];
+                        string t = p.Text;
                         int sp = t.IndexOf(' ');
                         string label = sp < 0 ? t : t.Substring(0, sp);
                         string rest = sp < 0 ? "" : t.Substring(sp);
                         lw = mg.MeasureString(label, boldFont, 1000, fmt).Width;
                         tw = mg.MeasureString(rest, textFont, 1000, fmt).Width;
                     }
-                    else tw = mg.MeasureString((string)p[2], textFont, 1000, fmt).Width;
+                    else tw = mg.MeasureString(p.Text, textFont, 1000, fmt).Width;
                     widths.Add(new[] { gw, ggap, bw, lw, tw });
                     if (widths.Count > 1) w += separatorWidth;
                     w += gw + ggap + bw + lw + tw;
@@ -164,23 +193,23 @@ namespace BatteryBar
                     for (int i = 0; i < count; i++)
                     {
                         var p = parts[i]; var wd = widths[i];
-                        if (!(bool)p[3] && ((string)p[0]).Length > 1)
-                            Icons.Draw(g, (string)p[0], (bool)p[4] ? warnFg : fg, new RectangleF(x, (height - iconH) / 2f, wd[0], iconH), glyphFont);
+                        if (!p.IsSystem && p.Kind.Length > 1)
+                            Icons.Draw(g, p.Kind, p.Alert ? warnFg : fg, new RectangleF(x, (height - iconH) / 2f, wd[0], iconH), glyphFont);
                         else
-                            g.DrawString((string)p[0], glyphFont, brush, x, (height - glyphH) / 2f + s, fmt);
+                            g.DrawString(p.Kind, glyphFont, brush, x, (height - glyphH) / 2f + s, fmt);
                         x += wd[0] + wd[1];
-                        if ((bool)p[1])
+                        if (p.Charging)
                         {
                             g.DrawString("", boltFont, brush, x, (height - boltH) / 2f + s, fmt);
                             x += wd[2];
                         }
-                        if ((bool)p[3])
+                        if (p.IsSystem)
                         {
-                            string t = (string)p[2];
+                            string t = p.Text;
                             int sp = t.IndexOf(' ');
                             string label = sp < 0 ? t : t.Substring(0, sp);
                             string rest = sp < 0 ? "" : t.Substring(sp);
-                            Brush b = (bool)p[4] ? warnBrush : brush;
+                            Brush b = p.Alert ? warnBrush : brush;
                             g.DrawString(label, boldFont, b, x, (height - textH) / 2f, fmt);
                             x += wd[3];
                             g.DrawString(rest, textFont, b, x, (height - textH) / 2f, fmt);
@@ -188,7 +217,7 @@ namespace BatteryBar
                         }
                         else
                         {
-                            g.DrawString((string)p[2], textFont, (bool)p[4] ? warnBrush : brush, x, (height - textH) / 2f, fmt);
+                            g.DrawString(p.Text, textFont, p.Alert ? warnBrush : brush, x, (height - textH) / 2f, fmt);
                             x += wd[4];
                         }
                         if (i < count - 1)

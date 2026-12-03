@@ -164,7 +164,8 @@ namespace BatteryBar
         {
             using (var host = new Form { ClientSize = new Size(800, 48), FormBorderStyle = FormBorderStyle.None })
             {
-                var bar = new Bar(host.Handle, new Settings());
+                var settings = new Settings();
+                var bar = new Bar(host.Handle, settings);
                 try
                 {
                     bar.SetItems(new List<Reading> {
@@ -187,8 +188,13 @@ namespace BatteryBar
                     var phone = new Reading { Kind = "phone", Pct = 45 };
                     bar.SetItems(new List<Reading> { keyboard, phone });
                     int pair = bar.PrefixWidths[2], first = bar.PrefixWidths[1];
+                    var measured = bar.PrefixWidths;
+                    keyboard.Detail = "only visible in the panel";
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(object.ReferenceEquals(measured, bar.PrefixWidths), "Unchanged strip skips measurement");
                     keyboard.Pct++;
                     bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(!object.ReferenceEquals(measured, bar.PrefixWidths), "Repaint changed digits of equal width");
                     Check(bar.PrefixWidths[2] == pair, "Equal digit counts keep the device positions");
                     keyboard.Charging = true;
                     bar.SetItems(new List<Reading> { keyboard, phone });
@@ -196,6 +202,13 @@ namespace BatteryBar
                     keyboard.Pct = 100;
                     bar.SetItems(new List<Reading> { keyboard, phone });
                     Check(bar.PrefixWidths[1] > first, "Full battery label fits");
+                    first = bar.PrefixWidths[1];
+                    settings.PercentSign = false;
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(bar.PrefixWidths[1] < first, "Percent setting updates unchanged readings");
+                    settings.FontSize *= 2;
+                    bar.SetItems(new List<Reading> { keyboard, phone });
+                    Check(bar.PrefixWidths[1] > first, "Font setting remeasures unchanged readings");
                 }
                 finally { bar.Destroy(); }
             }

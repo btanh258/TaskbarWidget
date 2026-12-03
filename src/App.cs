@@ -13,7 +13,7 @@ namespace BatteryBar
 {
     static class Program
     {
-        public const string Version = "1.2.35";
+        public const string Version = "1.2.36";
         public const string Repo = "https://github.com/btanh258/TaskbarWidget";
         const string MutexName = "TaskbarWidget.Single";
         public const string ShowEvent = "TaskbarWidget.ShowSettings";
@@ -376,6 +376,7 @@ namespace BatteryBar
         readonly NotifyIcon overflowIcon = new NotifyIcon();
         TaskbarSpace taskbarSpace;
         bool measuring;
+        volatile bool panelVisible;
         Flyout form;
         public DateTime LastPoll = DateTime.MinValue;
         bool polledOnce;
@@ -433,6 +434,13 @@ namespace BatteryBar
 
         public void Refresh() { wake.Set(); sysWake.Set(); }
         public void RefreshSystem() { sysWake.Set(); }
+        public void SetPanelVisible(bool visible)
+        {
+            panelVisible = visible;
+            // Opening the panel needs fresh readings even for a hidden strip.
+            if (visible && !Settings.ShowBluetooth) wake.Set();
+            if (visible && !Settings.ShowSystem) sysWake.Set();
+        }
         public void UiBeginInvoke(Action a) { try { ui.BeginInvoke(a); } catch { } }
 
         void MaybeAskPawnIo()
@@ -518,6 +526,7 @@ namespace BatteryBar
         {
             while (true)
             {
+                if (!panelVisible && !Settings.ShowSystem) { sysWake.WaitOne(); continue; }
                 List<Reading> list;
                 try { list = Sys.Poll(); }
                 catch (Exception e) { list = new List<Reading>(); Sys.Log += "system poll failed: " + e + "\r\n"; }
@@ -530,6 +539,7 @@ namespace BatteryBar
         {
             while (true)
             {
+                if (!panelVisible && !Settings.ShowBluetooth) { wake.WaitOne(); continue; }
                 List<Reading> list;
                 bool windowsSnapshotComplete = false;
                 try { list = Poller.PollAll(false, out windowsSnapshotComplete); }
@@ -676,7 +686,7 @@ namespace BatteryBar
         public void LayoutBars()
         {
             Bar bar = btBar ?? sysBar;
-            if (bar == null) { overflowIcon.Visible = false; return; }
+            if (bar == null) { overflowIcon.Visible = true; return; }
             Native.RECT tb;
             var layout = new TaskbarSpace.Layout();
             if (taskbarSpace != null && Native.GetWindowRect(bar.Taskbar, out tb)
@@ -730,7 +740,7 @@ namespace BatteryBar
             }
             IntPtr tb = Native.FindWindow("Shell_TrayWnd", null);
             if (tb == IntPtr.Zero) return;
-            bool btNeed = !polledOnce || (Settings.ShowBluetooth && shownBt.Count > 0);
+            bool btNeed = Settings.ShowBluetooth && (!polledOnce || shownBt.Count > 0);
             bool sysNeed = Settings.ShowSystem && shownSys.Count > 0;
             bool made = EnsureBar(ref btBar, tb, btNeed) | EnsureBar(ref sysBar, tb, sysNeed);
             if (btBar != null || sysBar != null) MeasureButtons(tb);

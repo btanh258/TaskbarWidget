@@ -1,6 +1,7 @@
 using System;
 using System.Diagnostics;
 using System.IO;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.AccessControl;
 using System.Security.Principal;
@@ -108,16 +109,31 @@ namespace BatteryBar
             CheckProtection(new FileInfo(Exe));
         }
 
-        static dynamic Service()
+        // These three IDispatch calls also run on every normal startup. Calling
+        // them directly keeps the C# dynamic binder out of the resident widget.
+        static object Invoke(object target, string method, params object[] args)
         {
-            dynamic service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
-            service.Connect();
+            return target.GetType().InvokeMember(method, BindingFlags.InvokeMethod | BindingFlags.OptionalParamBinding,
+                null, target, args);
+        }
+
+        static object Service()
+        {
+            object service = Activator.CreateInstance(Type.GetTypeFromProgID("Schedule.Service"));
+            Invoke(service, "Connect");
             return service;
         }
 
-        static dynamic Lookup(dynamic folder, string name)
+        static object RootFolder(object service) { return Invoke(service, "GetFolder", @"\"); }
+
+        static object Lookup(object folder, string name)
         {
-            try { return folder.GetTask(name); }
+            try { return Invoke(folder, "GetTask", name); }
+            catch (TargetInvocationException e)
+            {
+                if (e.InnerException != null && e.InnerException.HResult == unchecked((int)0x80070002)) return null;
+                throw;
+            }
             catch (FileNotFoundException) { return null; }
             catch (COMException e) { if ((uint)e.ErrorCode == 0x80070002) return null; throw; }
         }
@@ -133,14 +149,17 @@ namespace BatteryBar
 
         public static bool Registered()
         {
-            dynamic folder = Service().GetFolder(@"\");
-            return Lookup(folder, Name) != null;
+            return Lookup(RootFolder(Service()), Name) != null;
         }
 
         public static bool LegacyRegistered(bool onlyThisExecutable = false)
         {
-            dynamic folder = Service().GetFolder(@"\");
-            dynamic task = Lookup(folder, "TaskbarWidget");
+            object task = Lookup(RootFolder(Service()), "TaskbarWidget");
+            return task != null && MatchesLegacy(task, onlyThisExecutable);
+        }
+
+        static bool MatchesLegacy(dynamic task, bool onlyThisExecutable)
+        {
             if (!OwnLegacy(task)) return false;
             if (!onlyThisExecutable) return true;
             string target = task.Definition.Actions.Item(1).Path;
@@ -216,7 +235,7 @@ namespace BatteryBar
 
         public static void Run()
         {
-            dynamic folder = Service().GetFolder(@"\");
+            dynamic folder = RootFolder(Service());
             folder.GetTask(Name).Run(null);
         }
 
