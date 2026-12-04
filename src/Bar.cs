@@ -23,12 +23,13 @@ namespace BatteryBar
         struct StripItem
         {
             public string Kind, Text;
-            public bool Charging, Alert;
+            public bool Charging, Alert, Blink;
             public bool IsSystem { get { return Kind == ""; } }
 
             public bool SameAs(StripItem other)
             {
-                return Kind == other.Kind && Text == other.Text && Charging == other.Charging && Alert == other.Alert;
+                return Kind == other.Kind && Text == other.Text && Charging == other.Charging &&
+                    Alert == other.Alert && Blink == other.Blink;
             }
         }
         static readonly StripItem Placeholder = new StripItem { Kind = "", Text = "--" };
@@ -43,6 +44,8 @@ namespace BatteryBar
         public static readonly int[] EmptyWidths = { 0 };
         public int[] PrefixWidths { get; private set; }
         int visibleCount;
+        Timer blinkTimer;
+        bool blinkOff;
 
         public Bar(IntPtr taskbar, Settings s)
         {
@@ -74,12 +77,30 @@ namespace BatteryBar
                     item.Text = r.Text ?? (r.Pct + (settings.PercentSign ? "%" : ""));
                     item.Charging = r.Text == null && r.Charging;
                     item.Alert = r.Alert > 0;
+                    item.Blink = r.Text == null && !r.Charging && r.Pct < 10;
                 }
                 if (i == parts.Count) parts.Add(item);
                 else if (!parts[i].SameAs(item)) { parts[i] = item; changed = true; }
             }
             if (parts.Count > count) parts.RemoveRange(count, parts.Count - count);
             if (changed) Render();
+        }
+
+        void UpdateBlinkTimer(int count)
+        {
+            for (int i = 0; i < count; i++)
+            {
+                if (!parts[i].Blink) continue;
+                if (blinkTimer == null)
+                {
+                    blinkTimer = new Timer { Interval = 750 };
+                    blinkTimer.Tick += delegate { blinkOff = !blinkOff; Render(false); };
+                }
+                if (!blinkTimer.Enabled) blinkTimer.Start();
+                return;
+            }
+            if (blinkTimer != null) blinkTimer.Stop();
+            blinkOff = false;
         }
 
         public static bool LightTaskbar()
@@ -111,9 +132,11 @@ namespace BatteryBar
             return (dpi == 0 ? 96 : dpi) / 96f;
         }
 
-        public void Render()
+        void Render(bool reposition = true)
         {
             if (Handle == IntPtr.Zero) return;
+            int count = Math.Min(visibleCount, parts.Count);
+            UpdateBlinkTimer(count);
             Native.RECT tb;
             Native.GetWindowRect(Taskbar, out tb);
             float s = Scale();
@@ -177,7 +200,6 @@ namespace BatteryBar
                     w += gw + ggap + bw + lw + tw;
                     PrefixWidths[widths.Count] = (int)Math.Ceiling(w + pad);
                 }
-                int count = Math.Min(visibleCount, parts.Count);
                 if (count == 0) return;
                 width = PrefixWidths[count];
 
@@ -193,33 +215,33 @@ namespace BatteryBar
                     for (int i = 0; i < count; i++)
                     {
                         var p = parts[i]; var wd = widths[i];
-                        if (!p.IsSystem && p.Kind.Length > 1)
-                            Icons.Draw(g, p.Kind, p.Alert ? warnFg : fg, new RectangleF(x, (height - iconH) / 2f, wd[0], iconH), glyphFont);
-                        else
-                            g.DrawString(p.Kind, glyphFont, brush, x, (height - glyphH) / 2f + s, fmt);
-                        x += wd[0] + wd[1];
-                        if (p.Charging)
+                        if (!p.Blink || !blinkOff)
                         {
-                            g.DrawString("", boltFont, brush, x, (height - boltH) / 2f + s, fmt);
-                            x += wd[2];
-                        }
-                        if (p.IsSystem)
-                        {
-                            string t = p.Text;
-                            int sp = t.IndexOf(' ');
-                            string label = sp < 0 ? t : t.Substring(0, sp);
-                            string rest = sp < 0 ? "" : t.Substring(sp);
+                            if (!p.IsSystem && p.Kind.Length > 1)
+                                Icons.Draw(g, p.Kind, p.Alert ? warnFg : fg, new RectangleF(x, (height - iconH) / 2f, wd[0], iconH), glyphFont);
+                            else
+                                g.DrawString(p.Kind, glyphFont, brush, x, (height - glyphH) / 2f + s, fmt);
+                            float textX = x + wd[0] + wd[1];
+                            if (p.Charging)
+                                g.DrawString("", boltFont, brush, textX, (height - boltH) / 2f + s, fmt);
+                            textX += wd[2];
                             Brush b = p.Alert ? warnBrush : brush;
-                            g.DrawString(label, boldFont, b, x, (height - textH) / 2f, fmt);
-                            x += wd[3];
-                            g.DrawString(rest, textFont, b, x, (height - textH) / 2f, fmt);
-                            x += wd[4];
+                            if (p.IsSystem)
+                            {
+                                string t = p.Text;
+                                int sp = t.IndexOf(' ');
+                                string label = sp < 0 ? t : t.Substring(0, sp);
+                                string rest = sp < 0 ? "" : t.Substring(sp);
+                                g.DrawString(label, boldFont, b, textX, (height - textH) / 2f, fmt);
+                                g.DrawString(rest, textFont, b, textX + wd[3], (height - textH) / 2f, fmt);
+                            }
+                            else
+                            {
+                                g.DrawString(p.Text, textFont, b, textX, (height - textH) / 2f, fmt);
+                            }
                         }
-                        else
-                        {
-                            g.DrawString(p.Text, textFont, p.Alert ? warnBrush : brush, x, (height - textH) / 2f, fmt);
-                            x += wd[4];
-                        }
+                        // Reserve the full width in both blink phases.
+                        x += wd[0] + wd[1] + wd[2] + wd[3] + wd[4];
                         if (i < count - 1)
                         {
                             // The pipe sits in the middle of the gap:
@@ -232,7 +254,7 @@ namespace BatteryBar
                     Push(bmp);
                 }
             }
-            lastX = int.MinValue;
+            if (reposition) lastX = int.MinValue;
         }
 
         void Push(Bitmap bmp)
@@ -259,6 +281,7 @@ namespace BatteryBar
                 if (Placed) Native.SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0097); // HIDE, no activate/move/size/z-order
                 visibleCount = 0;
                 Placed = false;
+                UpdateBlinkTimer(0);
                 return;
             }
             if (visibleCount != count)
@@ -293,6 +316,10 @@ namespace BatteryBar
             base.WndProc(ref m);
         }
 
-        public void Destroy() { try { if (Handle != IntPtr.Zero) DestroyHandle(); } catch { } }
+        public void Destroy()
+        {
+            if (blinkTimer != null) { blinkTimer.Dispose(); blinkTimer = null; }
+            try { if (Handle != IntPtr.Zero) DestroyHandle(); } catch { }
+        }
     }
 }

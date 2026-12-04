@@ -1,4 +1,4 @@
-# Taskbar Widget 1.2.36
+# Taskbar Widget 1.2.37
 
 Một exe duy nhất trên taskbar Windows, gộp hai phần mềm:
 
@@ -16,6 +16,10 @@ Ví dụ trên taskbar (đề mục hệ thống in đậm, các mục cách nha
 ```
 CPU 12% 54° 20W | GPU 4% 44° 120W | RAM 61% 9.8/16.0 GB | VRAM 6% 0.5/8.0 GB | NET ↓1.2M ↑320K        [ứng dụng]        [⌨ 68%] | [📱 57%]
 ```
+
+## Có gì mới trong 1.2.37
+
+Biểu tượng và mức pin nhấp nháy trên taskbar khi pin thiết bị dưới 10% và thiết bị không sạc. Mục pin ngừng nhấp nháy khi pin đạt 10% hoặc thiết bị bắt đầu sạc.
 
 ## Có gì mới trong 1.2.36
 
@@ -412,6 +416,7 @@ Bấm biểu tượng Taskbar Widget trong khay thông báo để mở cùng pan
   đổi kiểu icon — chỉ áp dụng cho thiết bị pin, nhãn của chỉ số hệ thống
   là cố định (`CPU`, `RAM`, `GPU`, `VRAM`, `SSD`, …).
 - Lần mở đầu tiên, CPU, GPU, RAM, VRAM và NET nằm bên trái. Pin thiết bị nằm bên phải. Nhiệt độ và công suất hiện cạnh CPU/GPU khi đọc được cảm biến. Có thể bật thêm Disk, nhiệt độ SSD hoặc xung nhịp GPU/VRAM bằng nút con mắt trong panel.
+- Khi pin xuống dưới 10% và thiết bị không sạc, biểu tượng và mức pin nhấp nháy trên taskbar.
 
 ## Settings (trang bánh răng)
 

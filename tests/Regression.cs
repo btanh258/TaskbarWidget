@@ -26,6 +26,7 @@ namespace BatteryBar
                 StartMenuLayout();
                 StableDeviceAnchor();
                 RenderPartialStrip();
+                LowBatteryBlink();
                 Temperatures();
                 NetworkCounters();
                 GpuSamples();
@@ -33,7 +34,7 @@ namespace BatteryBar
                 RadeonTemperature();
                 FreshnessAndScroll();
                 TaskDefinition();
-                Console.WriteLine("PASS: default and saved layouts, taskbar layout, SSD descriptors, GPU and network counters, expiry, scrolling, and startup task definition");
+                Console.WriteLine("PASS: default and saved layouts, taskbar layout, low battery blink, SSD descriptors, GPU and network counters, expiry, scrolling, and startup task definition");
                 return 0;
             }
             catch (Exception e) { Console.Error.WriteLine(e); return 1; }
@@ -211,6 +212,58 @@ namespace BatteryBar
                     Check(bar.PrefixWidths[1] > first, "Font setting remeasures unchanged readings");
                 }
                 finally { bar.Destroy(); }
+            }
+        }
+
+        static void LowBatteryBlink()
+        {
+            using (var host = new Form { ClientSize = new Size(800, 48), FormBorderStyle = FormBorderStyle.None })
+            {
+                var bar = new Bar(host.Handle, new Settings());
+                try
+                {
+                    var battery = new Reading { Kind = "mouse", Pct = 10, Alert = 1 };
+                    var items = new List<Reading> { new Reading { Text = "CPU 5%", Pct = 5 }, battery };
+                    var timerField = typeof(Bar).GetField("blinkTimer", Hidden);
+                    var offField = typeof(Bar).GetField("blinkOff", Hidden);
+                    bar.SetItems(items);
+                    bar.Place(10, 2);
+                    Check(timerField.GetValue(bar) == null, "10% battery and 5% CPU do not blink");
+                    battery.Pct = 9;
+                    bar.SetItems(items);
+                    var timer = (Timer)timerField.GetValue(bar);
+                    Check(timer != null && timer.Enabled, "Visible 9% battery starts blinking");
+                    Native.RECT before, after;
+                    Check(Native.GetWindowRect(bar.Handle, out before), "Measure strip before blink");
+                    var watch = Stopwatch.StartNew();
+                    while (!(bool)offField.GetValue(bar) && watch.ElapsedMilliseconds < 3000)
+                    {
+                        Application.DoEvents();
+                        System.Threading.Thread.Sleep(10);
+                    }
+                    Check((bool)offField.GetValue(bar), "Timer switches blink phase");
+                    Check(Native.GetWindowRect(bar.Handle, out after) && before.Equals(after), "Blink preserves strip bounds");
+                    bar.Place(10, 1);
+                    Check(!timer.Enabled && !(bool)offField.GetValue(bar), "Battery outside the visible prefix stops blinking");
+                    bar.Place(10, 2);
+                    Check(timer.Enabled, "Restoring the battery restarts blinking");
+                    battery.Charging = true;
+                    bar.SetItems(items);
+                    Check(!timer.Enabled, "Charging at 9% stops blinking");
+                    battery.Charging = false;
+                    bar.SetItems(items);
+                    battery.Pct = 10;
+                    bar.SetItems(items);
+                    Check(!timer.Enabled, "Returning to 10% stops blinking");
+                    battery.Pct = 9;
+                    bar.SetItems(items);
+                    bar.Place(-1, 0);
+                    Check(!timer.Enabled, "Hiding the strip stops blinking");
+                    bar.Place(10, 2);
+                    Check(timer.Enabled, "Restoring the strip restarts blinking");
+                }
+                finally { bar.Destroy(); }
+                Check(typeof(Bar).GetField("blinkTimer", Hidden).GetValue(bar) == null, "Destroy disposes the blink timer");
             }
         }
 
