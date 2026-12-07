@@ -1,0 +1,51 @@
+# Taskbar Widget
+
+Bản mặc định viết bằng Rust cho Windows 10/11 x64. Widget hiển thị chỉ số hệ thống và pin thiết bị trong hai dải trên taskbar. Nhấp chuột phải vào dải để mở bảng số đo. Khi taskbar hết chỗ, có thể mở bảng từ biểu tượng trong khay hệ thống.
+
+## Tải và chạy
+
+Tải `TaskbarWidget.exe` từ [GitHub Releases](https://github.com/btanh258/TaskbarWidget/releases/latest), hoặc biên dịch để tạo `dist\TaskbarWidget.exe`. Chạy file này để chọn cài cho tài khoản Windows hiện tại hoặc chạy trực tiếp. Bản Rust đọc cấu hình hiện có trong `%APPDATA%\TaskbarWidget\settings.txt`. Nhấp chuột phải vào cụm số liệu trên taskbar để mở bảng thiết bị. Bấm biểu tượng thiết bị để đổi hình hoặc bấm nút mắt để ẩn, hiện từng mục trên taskbar. Bảng mở ngay ở thẻ **Overview**. Nhấp chuột phải vào một dòng để ẩn hoặc hiện mục đó trên taskbar, hoặc đổi biểu tượng của thiết bị. Bốn thẻ cài đặt nằm cạnh **Overview**. Trong thẻ **Bluetooth** và **System**, bạn có thể chọn vị trí trên taskbar và chu kỳ cập nhật cho từng nhóm. **General** chứa cỡ chữ, độ lệch vị trí và tùy chọn khởi động cùng Windows. **Tools** chứa các lệnh cập nhật, sao chép thông tin chẩn đoán và trợ giúp.
+
+```powershell
+.\dist\TaskbarWidget.exe --portable
+.\dist\TaskbarWidget.exe --portable --demo --welcome
+.\dist\TaskbarWidget.exe --dump "$env:TEMP\TaskbarWidget.txt"
+```
+
+Chế độ `--dump` lấy hai mẫu để tính CPU, GPU, công suất và tốc độ mạng. Nhiệt độ CPU dùng PawnIO nếu driver cho phép, sau đó thử thermal zone của Windows. Số watt CPU cần PawnIO cùng quyền truy cập driver. Các số đo GPU phụ thuộc vào driver và bộ đếm Windows.
+
+## Biên dịch
+
+Cần Rust stable với target `x86_64-pc-windows-msvc`, Visual Studio Build Tools có bộ công cụ C++ và Windows SDK. Cargo lấy phiên bản các thư viện từ `Cargo.lock`.
+
+```powershell
+.\build.ps1           # dist\TaskbarWidget.exe
+.\build.ps1 -Test     # Chạy kiểm thử Rust và tạo bản release
+.\build.ps1 -Portable # Chép thêm bản release ra thư mục dự án
+```
+
+## Hiệu năng chạy nền
+
+Hai luồng đọc thiết bị và hệ thống chờ theo chu kỳ riêng. Với cấu hình mặc định, widget đọc chỉ số hệ thống mỗi 2 giây và pin mỗi 60 giây. Khi bảng đóng, widget dừng quét nhóm bị tắt và bỏ qua các bộ đếm không cần hiển thị. Các bộ đếm Windows dùng chung một truy vấn PDH trong mỗi lần lấy mẫu. Thông tin vị trí nút taskbar được đọc trên luồng riêng khi Explorer báo thay đổi, kèm lần kiểm tra định kỳ. Dải taskbar lưu lại font GDI+ và chỉ vẽ lại khi nội dung hoặc bố cục thay đổi. Bộ hẹn giờ nhấp nháy chỉ chạy khi có thiết bị đang hiển thị dưới 10% pin và đang xả.
+
+Tiến trình hiển thị và đọc cảm biến chạy native. Tùy chọn khởi động với quyền quản trị dùng Windows PowerShell và Task Scheduler khi thay đổi cài đặt. Gỡ bản đã cài từ **Tools → Uninstall widget**.
+
+Trên máy Windows có Radeon 780M và hai thiết bị Bluetooth, hai bản chạy song song với bảng đóng, cùng chu kỳ 2 giây / 60 giây và tắt kiểm tra cập nhật. Sau 10 giây khởi động, lấy 12 mẫu bộ nhớ cách nhau 5 giây và đo chênh lệch CPU time của từng tiến trình. Bản C# đối chiếu dùng tên mutex/event và thư mục cấu hình riêng để chạy cùng phiên Windows.
+
+| Trong lần đo 60 giây | C# | Rust |
+|---|---:|---:|
+| Bộ nhớ riêng trung bình (Private Bytes) | 50,5 MiB | 9,1 MiB |
+| Bộ nhớ thường trú trung bình (Working Set) | 73,1 MiB | 29,8 MiB |
+| Thời gian CPU tích lũy | 1,48 giây | 0,38 giây |
+
+## Nguồn gốc
+
+Taskbar Widget phát triển từ Battery Bar 1.3.0 của cappucinudev (MIT) và [TraySense 1.2](https://github.com/DMTWEAKS/TraySense) (AGPL-3.0). Các phép đo so sánh phía trên sử dụng bản C# 1.2.37.
+
+## Giấy phép
+
+Bản gộp này phát hành theo **AGPL-3.0** (`LICENSE`, từ TraySense) vì có
+code port từ TraySense. Code gốc Battery Bar là MIT (`LICENSE-BatteryBar`).
+Module PawnIO trong `pawnio/` là LGPL-2.1, xem `THIRD_PARTY.md` và
+`pawnio/COPYING`. Nếu bạn chia sẻ bản sửa đổi, phải công bố toàn bộ mã
+nguồn theo AGPL-3.0 và giữ lại các ghi chú bản quyền.
