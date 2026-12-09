@@ -23,7 +23,7 @@ pub type Error = Box<dyn std::error::Error>;
 pub fn elevated() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
 }
-fn system_dir() -> io::Result<PathBuf> {
+pub(crate) fn system_dir() -> io::Result<PathBuf> {
     let mut buf = [0u16; 512];
     let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
     if n == 0 || n >= buf.len() {
@@ -283,12 +283,6 @@ pub fn update() -> Result<Update, Error> {
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("Release SHA-256 missing")?;
     let admin = elevated();
-    if admin && std::env::current_exe()? != protected()? {
-        return Err(
-            "Open this portable or per-user copy without administrator privileges to update it."
-                .into(),
-        );
-    }
     if !ask(&format!("Install Taskbar Widget {tag} and restart?")) {
         return Ok(Update::Declined);
     }
@@ -304,7 +298,11 @@ fn apply_update(url: &str, digest: &str, admin: bool) -> Result<Update, Error> {
     let bytes = curl(url, None)?;
     verify_release(&bytes, digest)?;
     if admin {
-        stage_admin_update(&bytes, digest)?;
+        if std::env::current_exe()? == protected()? {
+            stage_admin_update(&bytes, digest)?;
+        } else {
+            crate::portable_update::stage(&bytes, digest)?;
+        }
         return Ok(Update::RestartByHelper);
     }
     let dir = tempfile::tempdir()?;

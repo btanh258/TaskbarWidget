@@ -10,6 +10,7 @@ mod install;
 mod layout;
 mod maintenance;
 mod monitor;
+mod portable_update;
 mod sensors;
 mod settings;
 mod ui;
@@ -146,6 +147,9 @@ fn dump(path: &Path, demo_mode: bool) -> std::io::Result<()> {
 fn run() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let has = |s: &str| args.iter().any(|a| a == s);
+    if args.as_slice() == [OsString::from("--finish-portable-update")] {
+        return portable_update::finish();
+    }
     if let Some(i) = args.iter().position(|s| s == "--dump") {
         let path = args.get(i + 1).ok_or("--dump requires an output path")?;
         return Ok(dump(Path::new(path), has("--demo"))?);
