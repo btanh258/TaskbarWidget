@@ -1,10 +1,11 @@
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
-    fs, io,
+    fs,
+    io::{self, BufRead, Write},
     os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, Stdio},
     thread,
     time::Duration,
 };
@@ -114,27 +115,38 @@ pub fn task(op: &str) -> Result<(), Error> {
     }
     Ok(())
 }
+fn admin_shell(script: &str, sid: &str) -> Result<Command, Error> {
+    let sys = system_dir()?;
+    let ps = sys.join("WindowsPowerShell/v1.0");
+    let mut cmd = Command::new(ps.join("powershell.exe"));
+    cmd.args([
+        "-NoLogo",
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        script,
+    ])
+    .env("PSModulePath", ps.join("Modules"))
+    .env("TASKBAR_EXPECT_SID", sid)
+    .current_dir(sys)
+    .creation_flags(CREATE_NO_WINDOW.0);
+    Ok(cmd)
+}
 pub fn configure(op: &str, sid: &str) -> Result<(), Error> {
     if !matches!(op, "on" | "off" | "cleanup") || sid != user_sid()? || !elevated() {
         return Err("Administrator permission for the same Windows user is required.".into());
     }
-    let sys = system_dir()?;
-    let ps = sys.join("WindowsPowerShell/v1.0");
-    let result = Command::new(ps.join("powershell.exe"))
-        .args([
-            "-NoLogo",
-            "-NoProfile",
-            "-NonInteractive",
-            "-Command",
-            include_str!("admin-startup.ps1"),
-        ])
-        .env("PSModulePath", ps.join("Modules"))
-        .env("TASKBAR_OPERATION", op)
-        .env("TASKBAR_SOURCE", std::env::current_exe()?)
-        .env("TASKBAR_EXPECT_SID", sid)
-        .current_dir(sys)
-        .creation_flags(CREATE_NO_WINDOW.0)
-        .output()?;
+    let result = admin_shell(
+        concat!(
+            include_str!("admin-paths.ps1"),
+            "\n",
+            include_str!("admin-startup.ps1")
+        ),
+        sid,
+    )?
+    .env("TASKBAR_OPERATION", op)
+    .env("TASKBAR_SOURCE", std::env::current_exe()?)
+    .output()?;
     if !result.status.success() {
         return Err(String::from_utf8_lossy(&result.stderr).into_owned().into());
     }
@@ -200,6 +212,44 @@ pub enum Update {
     Current,
     Declined,
     Restart,
+    RestartByHelper,
+}
+
+fn stage_admin_update(bytes: &[u8], digest: &str) -> Result<(), Error> {
+    let mut child = admin_shell(
+        concat!(
+            include_str!("admin-paths.ps1"),
+            "\n",
+            include_str!("admin-update.ps1")
+        ),
+        &user_sid()?,
+    )?
+    .env("TASKBAR_UPDATE_PARENT", std::process::id().to_string())
+    .env("TASKBAR_UPDATE_SHA256", digest)
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()?;
+    let write = child.stdin.take().unwrap().write_all(bytes);
+    let mut line = String::new();
+    io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line)?;
+    if line.trim_end() != "READY" {
+        let output = child.wait_with_output()?;
+        let message = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("Windows could not stage the update. {}", message.trim()).into());
+    }
+    write?;
+    Ok(())
+}
+
+fn verify_release(bytes: &[u8], digest: &str) -> Result<(), Error> {
+    if bytes.len() < 100000 || !bytes.starts_with(b"MZ") {
+        return Err("Invalid release executable.".into());
+    }
+    if digest != format!("{:x}", Sha256::digest(bytes)) {
+        return Err("Release digest mismatch.".into());
+    }
+    Ok(())
 }
 pub fn update() -> Result<Update, Error> {
     use serde_json::Value;
@@ -218,42 +268,72 @@ pub fn update() -> Result<Update, Error> {
     if numeric(tag)? <= numeric(env!("CARGO_PKG_VERSION"))? {
         return Ok(Update::Current);
     }
-    let url = release["assets"]
+    let asset = release["assets"]
         .as_array()
         .and_then(|v| v.iter().find(|x| x["name"] == "TaskbarWidget.exe"))
-        .and_then(|v| v["browser_download_url"].as_str())
         .ok_or("Release executable missing")?;
+    let url = asset["browser_download_url"]
+        .as_str()
+        .ok_or("Release URL missing")?;
     if !url.starts_with("https://github.com/btanh258/TaskbarWidget/releases/download/") {
         return Err("Unexpected release URL.".into());
+    }
+    let digest = asset["digest"]
+        .as_str()
+        .and_then(|s| s.strip_prefix("sha256:"))
+        .ok_or("Release SHA-256 missing")?;
+    let admin = elevated();
+    if admin && std::env::current_exe()? != protected()? {
+        return Err(
+            "Open this portable or per-user copy without administrator privileges to update it."
+                .into(),
+        );
     }
     if !ask(&format!("Install Taskbar Widget {tag} and restart?")) {
         return Ok(Update::Declined);
     }
-    if elevated() {
-        return Err("Apply the update from the installed, non-elevated copy.".into());
+    let result = apply_update(url, digest, admin);
+    if let Err(e) = &result {
+        notice(&format!("Taskbar Widget could not update.\n\n{e}"));
+        return Ok(Update::Declined);
+    }
+    result
+}
+
+fn apply_update(url: &str, digest: &str, admin: bool) -> Result<Update, Error> {
+    let bytes = curl(url, None)?;
+    verify_release(&bytes, digest)?;
+    if admin {
+        stage_admin_update(&bytes, digest)?;
+        return Ok(Update::RestartByHelper);
     }
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("TaskbarWidget.exe");
-    curl(url, Some(&path))?;
-    let bytes = fs::read(&path)?;
-    if bytes.len() < 100000 || !bytes.starts_with(b"MZ") {
-        return Err("Invalid release executable.".into());
-    }
-    if let Some(digest) = release["assets"]
-        .as_array()
-        .and_then(|v| v.iter().find(|x| x["name"] == "TaskbarWidget.exe"))
-        .and_then(|v| v["digest"].as_str())
-        .and_then(|s| s.strip_prefix("sha256:"))
-        && digest != format!("{:x}", Sha256::digest(&bytes))
-    {
-        return Err("Release digest mismatch.".into());
-    }
+    fs::write(&path, bytes)?;
     self_replace::self_replace(&path)?;
     Ok(Update::Restart)
 }
 pub fn notice(text: &str) {
     unsafe {
         MessageBoxW(None, &HSTRING::from(text), w!("Taskbar Widget"), MB_OK);
+    }
+}
+
+#[cfg(test)]
+mod update_tests {
+    use super::*;
+
+    #[test]
+    fn rejects_incomplete_or_modified_releases_before_staging() {
+        let mut image = vec![0; 100000];
+        image[..2].copy_from_slice(b"MZ");
+        let hash = format!("{:x}", Sha256::digest(&image));
+        assert!(verify_release(&image, &hash).is_ok());
+        image[100] = 1;
+        assert!(verify_release(&image, &hash).is_err());
+        assert!(verify_release(b"MZ", &hash).is_err());
+        image[0] = 0;
+        assert!(verify_release(&image, &format!("{:x}", Sha256::digest(&image))).is_err());
     }
 }
 pub fn ask(text: &str) -> bool {

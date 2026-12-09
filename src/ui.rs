@@ -1,5 +1,6 @@
 use crate::drawing::{BOLD, CENTER, Canvas, GLYPH, LEFT, NORMAL};
 use crate::flyout::{self, Action, Panel};
+use crate::maintenance::Update;
 use crate::{
     Reading,
     layout::{self, Space},
@@ -562,7 +563,7 @@ impl Drop for Strip {
 struct App {
     owner: HWND,
     demo: bool,
-    update_status: Option<Receiver<(bool, Option<String>)>>,
+    update_status: Option<Receiver<(Update, Option<String>)>>,
     diagnostics: String,
     panel: Panel,
     settings: Settings,
@@ -813,15 +814,13 @@ impl App {
         self.update_status = Some(rx);
         let hwnd = self.owner.0 as usize;
         std::thread::spawn(move || {
-            use crate::maintenance::Update;
             let (restart, note) = match crate::maintenance::update() {
                 Ok(Update::Current) => (
-                    false,
+                    Update::Current,
                     Some("You are running the latest release.".to_owned()),
                 ),
-                Ok(Update::Declined) => (false, None),
-                Ok(Update::Restart) => (true, None),
-                Err(e) => (false, Some(e.to_string())),
+                Ok(action) => (action, None),
+                Err(e) => (Update::Declined, Some(e.to_string())),
             };
             let _ = tx.send((restart, note.filter(|_| manual)));
             unsafe {
@@ -1096,8 +1095,8 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
                         if let Some(note) = note {
                             app.panel.toast(&note);
                         }
-                        if apply {
-                            restart = true;
+                        if matches!(apply, Update::Restart | Update::RestartByHelper) {
+                            restart = matches!(apply, Update::Restart);
                             break;
                         }
                     }

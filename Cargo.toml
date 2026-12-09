@@ -1,6 +1,6 @@
 [package]
 name = "taskbar-widget"
-version = "1.2.39"
+version = "1.2.40"
 edition = "2024"
 license = "AGPL-3.0-only"
 
