@@ -1,6 +1,6 @@
 use crate::{
     Reading,
-    layout::{Inspector, Space},
+    layout::{Inspector, Space, StableSpace, tray_overflow_open},
     settings::Settings,
 };
 use std::{
@@ -136,36 +136,24 @@ impl Workers {
                 return;
             }
             let mut inspector = None;
-            let mut last: Option<Space> = None;
+            let mut stable = StableSpace::default();
             while l.recv().is_ok() {
                 if inspector.is_none() {
                     inspector = Inspector::new().ok();
                 }
-                let space = inspector.as_ref().and_then(Inspector::measure);
-                let mut stable = space.clone();
-                if let (Some(old), Some(new)) = (&last, &mut stable)
-                    && old.parent == new.parent
-                    && old.bounds == new.bounds
-                    && old.buttons != new.buttons
-                {
-                    new.buttons.extend_from_slice(&old.buttons);
-                    new.buttons.sort_unstable();
-                    new.buttons.dedup();
-                    if Some(&*new) != space.as_ref() {
-                        {
-                            let _ = PostMessageW(
-                                Some(HWND(sink.hwnd as _)),
-                                WM_APP + 13,
-                                WPARAM(0),
-                                LPARAM(0),
-                            );
-                        }
-                    }
+                let was_open = tray_overflow_open();
+                let sample = inspector.as_ref().and_then(Inspector::measure);
+                let space =
+                    stable.observe(sample, was_open || tray_overflow_open(), Instant::now());
+                if stable.needs_confirmation() {
+                    let _ = PostMessageW(
+                        Some(HWND(sink.hwnd as _)),
+                        WM_APP + 13,
+                        WPARAM(0),
+                        LPARAM(0),
+                    );
                 }
-                if space.is_some() {
-                    last = space;
-                }
-                sink.send(Output::Space(stable));
+                sink.send(Output::Space(space));
             }
             drop(inspector);
             CoUninitialize();

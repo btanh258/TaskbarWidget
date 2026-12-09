@@ -1,3 +1,4 @@
+use std::time::{Duration, Instant};
 use windows::{
     Win32::{
         Foundation::RECT,
@@ -14,6 +15,64 @@ pub struct Space {
     pub dpi: u32,
     pub buttons: Vec<(i32, i32)>,
 }
+
+pub fn tray_overflow_open() -> bool {
+    [
+        w!("TopLevelWindowForOverflowXamlIsland"),
+        w!("NotifyIconOverflowWindow"),
+    ]
+    .into_iter()
+    .any(|class| unsafe { FindWindowW(class, None).is_ok_and(|h| IsWindowVisible(h).as_bool()) })
+}
+
+#[derive(Default)]
+pub struct StableSpace {
+    current: Option<Space>,
+    pending: Option<(Space, Instant)>,
+}
+impl StableSpace {
+    pub const SETTLE: Duration = Duration::from_millis(500);
+
+    pub fn needs_confirmation(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    pub fn observe(
+        &mut self,
+        sample: Option<Space>,
+        overflow: bool,
+        now: Instant,
+    ) -> Option<Space> {
+        let Some(next) = sample else {
+            self.pending = None;
+            return if overflow { self.current.clone() } else { None };
+        };
+        let same_taskbar = self.current.as_ref().is_some_and(|old| {
+            old.parent == next.parent && old.bounds == next.bounds && old.dpi == next.dpi
+        });
+        if same_taskbar && self.current.as_ref() != Some(&next) {
+            if overflow {
+                self.pending = None;
+                return self.current.clone();
+            }
+            match &self.pending {
+                Some((previous, since)) if previous == &next => {
+                    if now.duration_since(*since) < Self::SETTLE {
+                        return self.current.clone();
+                    }
+                }
+                _ => {
+                    self.pending = Some((next, now));
+                    return self.current.clone();
+                }
+            }
+        }
+        self.pending = None;
+        self.current = Some(next);
+        self.current.clone()
+    }
+}
+
 pub struct Inspector {
     automation: IUIAutomation,
     filter: IUIAutomationCondition,
@@ -297,6 +356,85 @@ pub fn fit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn measured(tray: i32) -> Space {
+        Space {
+            parent: 1,
+            bounds: RECT {
+                left: 0,
+                top: 1000,
+                right: 1400,
+                bottom: 1048,
+            },
+            tray,
+            dpi: 96,
+            buttons: vec![(400, 680)],
+        }
+    }
+
+    #[test]
+    fn opening_and_closing_overflow_keeps_the_right_aligned_battery_in_place() {
+        let base = measured(1200);
+        let mut transient = measured(1160);
+        transient.buttons.push((1000, 1050));
+        let mut stable = StableSpace::default();
+        let start = Instant::now();
+        for (ms, sample, open) in [
+            (0, Some(&base), false),
+            (100, Some(&transient), false), // Opening animation before the popup is visible.
+            (650, Some(&transient), true),
+            (2000, None, true),
+            (3000, Some(&transient), true),
+            (3100, Some(&transient), false),
+            (3600, Some(&base), false),
+        ] {
+            let space = stable
+                .observe(sample.cloned(), open, start + Duration::from_millis(ms))
+                .unwrap();
+            assert_eq!(
+                fit(&space, [&[], &[100]], [true, false], 0, 6)[1],
+                Some((1100, 1))
+            );
+        }
+        assert!(!stable.needs_confirmation());
+    }
+
+    #[test]
+    fn confirms_persistent_geometry_and_accepts_a_new_taskbar_immediately() {
+        let mut stable = StableSpace::default();
+        let start = Instant::now();
+        let base = measured(1200);
+        let next = measured(1120);
+        for (ms, sample, expected, pending) in [
+            (0, base.clone(), &base, false),
+            (10, measured(1180), &base, true),
+            (200, next.clone(), &base, true),
+            (510, next.clone(), &base, true),
+            (700, next.clone(), &next, false),
+        ] {
+            assert_eq!(
+                stable
+                    .observe(Some(sample), false, start + Duration::from_millis(ms))
+                    .as_ref(),
+                Some(expected)
+            );
+            assert_eq!(stable.needs_confirmation(), pending);
+        }
+        let recreated = Space { parent: 2, ..base };
+        assert_eq!(
+            stable.observe(
+                Some(recreated.clone()),
+                true,
+                start + Duration::from_secs(1)
+            ),
+            Some(recreated)
+        );
+        assert_eq!(
+            stable.observe(None, false, start + Duration::from_secs(2)),
+            None
+        );
+    }
+
     #[test]
     fn two_clusters_share_space_without_covering_buttons() {
         let mut space = Space {
