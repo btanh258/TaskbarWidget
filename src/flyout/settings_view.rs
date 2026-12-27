@@ -370,6 +370,23 @@ impl Painter<'_> {
         self.top = 0.;
         self.offset = 0.;
         self.c.clip([0., 0., width, frame_height]);
+        if let Some(bar) = v.bar() {
+            let active = v.bar_hover || v.drag.is_some();
+            let w = if active { 6. } else { 4. };
+            let center = width - 8.;
+            if active {
+                self.fill(
+                    [center - 3., TRACK_START, 6., bar.travel + bar.length],
+                    3.,
+                    self.t.line,
+                );
+            }
+            self.fill(
+                [center - w / 2., bar.top, w, bar.length],
+                w / 2.,
+                if active { accent } else { self.t.sub },
+            );
+        }
         let bottom = frame_height - FOOTER as f32;
         self.fill([0., bottom, width, 1.], 0., self.t.line);
         self.text(

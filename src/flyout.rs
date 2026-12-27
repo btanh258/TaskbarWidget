@@ -8,9 +8,7 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::{Dwm::*, Gdi::*},
-        UI::{
-            Controls::SetScrollInfo, HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*,
-        },
+        UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
     },
     core::{HSTRING, Result, w},
 };
@@ -326,9 +324,39 @@ impl Theme {
         }
     }
 }
+// Geometry is in logical pixels. Scroll offsets are in physical pixels.
+struct ScrollBar {
+    top: f32,
+    length: f32,
+    travel: f32,
+    max: i32,
+}
+const TRACK_START: f32 = settings_view::HEADER as f32 + 6.;
+impl ScrollBar {
+    fn new(page: f32, max: i32, dpi: f32, offset: i32) -> Option<Self> {
+        let track = page - 12.;
+        if max <= 0 || track <= 8. {
+            return None;
+        }
+        let length =
+            (track * page / (page + max as f32 / dpi)).clamp(28_f32.min(track / 2.), track - 4.);
+        let travel = track - length;
+        let top = TRACK_START + travel * offset.clamp(0, max) as f32 / max as f32;
+        Some(Self {
+            top,
+            length,
+            travel,
+            max,
+        })
+    }
+    fn position(&self, top: f32) -> i32 {
+        (((top - TRACK_START) / self.travel).clamp(0., 1.) * self.max as f32).round() as i32
+    }
+}
 struct View {
     owner: HWND,
-    scrollbar: HWND,
+    bar_hover: bool,
+    drag: Option<f32>,
     refreshing: bool,
     tab: Tab,
     focus: Option<Action>,
@@ -350,6 +378,17 @@ struct View {
     pending: VecDeque<Action>,
 }
 impl View {
+    fn max_scroll(&self) -> i32 {
+        ((self.content() as f32 * self.dpi).round() as i32 - self.height).max(0)
+    }
+    fn bar(&self) -> Option<ScrollBar> {
+        ScrollBar::new(
+            self.viewport() as f32 / self.dpi,
+            self.max_scroll(),
+            self.dpi,
+            self.scroll,
+        )
+    }
     fn content(&self) -> i32 {
         let body = if self.tab == Tab::Overview {
             overview_rows(&self.rows)
@@ -567,23 +606,10 @@ impl Panel {
                 Some(instance()?),
                 None,
             )?;
-            let scrollbar = CreateWindowExW(
-                WINDOW_EX_STYLE(0),
-                w!("SCROLLBAR"),
-                None,
-                WS_CHILD | WINDOW_STYLE(SBS_VERT as u32),
-                0,
-                0,
-                1,
-                1,
-                Some(window),
-                None,
-                Some(instance()?),
-                None,
-            )?;
             let state = Box::new(RefCell::new(View {
                 owner,
-                scrollbar,
+                bar_hover: false,
+                drag: None,
                 demo,
                 refreshing: false,
                 tab: Tab::Overview,
@@ -834,9 +860,9 @@ impl Panel {
             let px = |x: i32| (x as f32 * scale).round() as i32;
             let wa = mi.rcWork;
             let gap = px(12);
-            let (content, scrollbar, light) = {
+            let (content, light) = {
                 let v = self.state.borrow();
-                (px(v.content()), v.scrollbar, v.light)
+                (px(v.content()), v.light)
             };
             let w = px(width);
             let mut bottom = wa.bottom - gap;
@@ -856,13 +882,12 @@ impl Panel {
             let height = desired.min((bottom - wa.top - gap).max(1));
             let x =
                 (anchor.x - w / 2).clamp(wa.left + gap, (wa.right - w - gap).max(wa.left + gap));
-            let offset = {
+            {
                 let mut v = self.state.borrow_mut();
                 v.dpi = scale;
                 v.height = height;
                 v.scroll = v.scroll.clamp(0, (content - height).max(0));
-                v.scroll
-            };
+            }
             let dark = (!light) as i32;
             let _ = DwmSetWindowAttribute(
                 self.window,
@@ -878,32 +903,6 @@ impl Panel {
                 w,
                 height,
                 SWP_NOACTIVATE,
-            );
-            let header = px(settings_view::HEADER);
-            let footer = px(settings_view::FOOTER);
-            let page = (height - header - footer).max(1);
-            let sw = px(12).max(8);
-            let _ = SetWindowPos(
-                scrollbar,
-                None,
-                w - sw,
-                header,
-                sw,
-                page,
-                SWP_NOZORDER | SWP_NOACTIVATE,
-            );
-            let si = SCROLLINFO {
-                cbSize: size_of::<SCROLLINFO>() as _,
-                fMask: SIF_RANGE | SIF_PAGE | SIF_POS,
-                nMax: (content - header - footer - 1).max(0),
-                nPage: page as _,
-                nPos: offset,
-                ..Default::default()
-            };
-            SetScrollInfo(scrollbar, SB_CTL, &si, true);
-            let _ = ShowWindow(
-                scrollbar,
-                if content > height { SW_SHOWNA } else { SW_HIDE },
             );
         }
     }
@@ -942,7 +941,7 @@ impl Drop for Panel {
 fn scroll(hwnd: HWND, state: &RefCell<View>, amount: i32, absolute: bool) {
     unsafe {
         let mut v = state.borrow_mut();
-        let max = ((v.content() as f32 * v.dpi).round() as i32 - v.height).max(0);
+        let max = v.max_scroll();
         let pos = (if absolute {
             amount
         } else {
@@ -956,19 +955,7 @@ fn scroll(hwnd: HWND, state: &RefCell<View>, amount: i32, absolute: bool) {
         v.hover = None;
         v.hits.clear();
         v.key_targets.clear();
-        let bar = v.scrollbar;
         drop(v);
-        SetScrollInfo(
-            bar,
-            SB_CTL,
-            &SCROLLINFO {
-                cbSize: size_of::<SCROLLINFO>() as _,
-                fMask: SIF_POS,
-                nPos: pos,
-                ..Default::default()
-            },
-            true,
-        );
         let _ = InvalidateRect(Some(hwnd), None, false);
     }
 }
@@ -977,6 +964,19 @@ fn scroll(hwnd: HWND, state: &RefCell<View>, amount: i32, absolute: bool) {
 mod tests {
     use super::*;
 
+    #[test]
+    fn scrollbar_scales_and_clamps_dragging() {
+        assert!(ScrollBar::new(296., 0, 1., 0).is_none());
+        assert!(ScrollBar::new(12., 20, 1., 0).is_none());
+        for dpi in [1., 1.25, 1.5, 2.] {
+            let max = (800. * dpi) as i32;
+            let bar = ScrollBar::new(296., max, dpi, max / 2).unwrap();
+            assert_eq!(bar.position(bar.top), max / 2);
+            assert_eq!(bar.position(-20.), 0);
+            assert_eq!(bar.position(500.), max);
+            assert!((bar.top + bar.length / 2. - 256.).abs() < 0.01);
+        }
+    }
     #[test]
     fn editing_icons_and_hiding_devices_preserves_row_order() {
         let mut s = Settings::parse(Some(
@@ -1178,11 +1178,51 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 row_menu(hwnd, state, lp);
                 LRESULT(0)
             }
-            WM_MOUSEMOVE | WM_LBUTTONUP => {
+            WM_CAPTURECHANGED | WM_CANCELMODE => {
+                state.borrow_mut().drag = None;
+                let _ = InvalidateRect(Some(hwnd), None, false);
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
+            WM_LBUTTONDOWN | WM_MOUSEMOVE | WM_LBUTTONUP => {
                 let mut v = state.borrow_mut();
                 let x = (lp.0 as i16) as f32 / v.dpi;
                 let y = ((lp.0 >> 16) as i16) as f32 / v.dpi;
-                let hit = v.hit(x, y);
+                let bar = v.bar();
+                let over = bar.is_some()
+                    && x >= settings_view::WIDTH as f32 - 16.
+                    && x < settings_view::WIDTH as f32
+                    && y >= settings_view::HEADER as f32
+                    && y < v.height as f32 / v.dpi - settings_view::FOOTER as f32;
+                if over != v.bar_hover {
+                    v.bar_hover = over;
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+                if let Some(grab) = v.drag {
+                    drop(v);
+                    if msg == WM_LBUTTONUP {
+                        let _ = ReleaseCapture();
+                    } else if let Some(bar) = bar {
+                        scroll(hwnd, state, bar.position(y - grab), true);
+                    }
+                    return LRESULT(0);
+                }
+                if msg == WM_LBUTTONDOWN {
+                    if let Some(bar) = bar.filter(|_| over) {
+                        v.focus = None;
+                        let grab = y - bar.top;
+                        if (0. ..=bar.length).contains(&grab) {
+                            v.drag = Some(grab);
+                            drop(v);
+                            let _ = SetCapture(hwnd);
+                        } else {
+                            let page = v.viewport();
+                            drop(v);
+                            scroll(hwnd, state, if grab < 0. { -page } else { page }, false);
+                        }
+                    }
+                    return LRESULT(0);
+                }
+                let hit = if over { None } else { v.hit(x, y) };
                 if msg == WM_LBUTTONUP {
                     v.focus = None;
                     if let Some(a) = hit {
@@ -1208,6 +1248,7 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 LRESULT(0)
             }
             0x02a3 => {
+                state.borrow_mut().bar_hover = false;
                 state.borrow_mut().hover = None;
                 let _ = InvalidateRect(Some(hwnd), None, false);
                 LRESULT(0)
@@ -1216,33 +1257,6 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 let delta = ((wp.0 >> 16) as i16) as f32;
                 let d = state.borrow().dpi;
                 scroll(hwnd, state, (-delta * 68. * d / 120.).round() as _, false);
-                LRESULT(0)
-            }
-            WM_VSCROLL => {
-                let (bar, d, page) = {
-                    let v = state.borrow();
-                    (v.scrollbar, v.dpi, v.viewport())
-                };
-                let cmd = SCROLLBAR_COMMAND((wp.0 & 65535) as i32);
-                let (n, abs) = match cmd {
-                    SB_LINEUP => (-(24. * d) as i32, false),
-                    SB_LINEDOWN => ((24. * d) as i32, false),
-                    SB_PAGEUP => (-page, false),
-                    SB_PAGEDOWN => (page, false),
-                    SB_TOP => (0, true),
-                    SB_BOTTOM => (i32::MAX, true),
-                    SB_THUMBTRACK | SB_THUMBPOSITION => {
-                        let mut si = SCROLLINFO {
-                            cbSize: size_of::<SCROLLINFO>() as _,
-                            fMask: SIF_TRACKPOS,
-                            ..Default::default()
-                        };
-                        let _ = GetScrollInfo(bar, SB_CTL, &mut si);
-                        (si.nTrackPos, true)
-                    }
-                    _ => return LRESULT(0),
-                };
-                scroll(hwnd, state, n, abs);
                 LRESULT(0)
             }
             WM_KEYDOWN if matches!(wp.0, 9 | 13 | 32 | 35 | 36 | 37 | 39) => {
