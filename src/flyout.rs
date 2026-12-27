@@ -487,6 +487,7 @@ use windows::Win32::Graphics::GdiPlus::StringAlignment;
 // All tabs use the same logical pixels before the DPI transform.
 const ROW: i32 = 43;
 const GROUP: i32 = 37;
+const GROUP_TITLE_SIZE: i32 = 16;
 const BODY_SIZE: i32 = 15;
 const SECONDARY_SIZE: i32 = 14;
 
@@ -557,7 +558,7 @@ impl Painter<'_> {
         self.text(
             label,
             SEGOE_UI_BOLD,
-            SECONDARY_SIZE,
+            GROUP_TITLE_SIZE,
             self.t.sub,
             [18., top + 10., 350., 25.],
             LEFT,
@@ -568,7 +569,7 @@ impl Painter<'_> {
             self.text(
                 "No readings available yet.",
                 BOLD,
-                14,
+                BODY_SIZE,
                 self.t.sub,
                 [16., self.top + 8., 384., 60.],
                 CENTER,
@@ -622,7 +623,7 @@ impl Painter<'_> {
             );
             self.text(
                 value,
-                SEGOE_UI_BOLD,
+                BOLD,
                 BODY_SIZE,
                 if row.warn { self.t.warn } else { main },
                 [357. - vw, y, vw, ROW as f32],

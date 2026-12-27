@@ -244,11 +244,7 @@ impl Painter<'_> {
                             );
                             self.text(
                                 text,
-                                if choose_left == left {
-                                    SEGOE_UI_BOLD
-                                } else {
-                                    BOLD
-                                },
+                                BOLD,
                                 BODY_SIZE,
                                 if choose_left == left {
                                     accent

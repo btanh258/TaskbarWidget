@@ -6,7 +6,7 @@ Bản mặc định viết bằng Rust cho Windows 10/11 x64. Widget hiển th�
 
 Taskbar Widget tự chuyển giữa giao diện sáng và tối theo chế độ màu hệ thống của Windows.
 
-Cả 5 thẻ dùng chữ 15 px cho tên thiết bị, số đo, nhãn và giá trị cài đặt. Mỗi dòng cao 43 px. Tùy chọn **General → Text size** chỉ thay đổi cỡ chữ trên taskbar.
+Trên cả 5 thẻ, đề mục dùng **Segoe UI Bold 16 px**. Tên thiết bị, số đo, nhãn và giá trị cài đặt dùng **Segoe UI Semibold 15 px**. Mỗi dòng cao 43 px. Tùy chọn **General → Text size** chỉ thay đổi cỡ chữ trên taskbar.
 
 | Giao diện sáng | Giao diện tối |
 |:---:|:---:|
