@@ -2,6 +2,17 @@
 
 Bản mặc định viết bằng Rust cho Windows 10/11 x64. Widget hiển thị chỉ số hệ thống và pin thiết bị trong hai dải trên taskbar. Nhấp chuột phải vào dải để mở bảng số đo. Khi taskbar hết chỗ, có thể mở bảng từ biểu tượng trong khay hệ thống.
 
+## Xem trước giao diện
+
+<p>
+  <img src="docs/screenshots/overview.png" width="48%" alt="Thẻ Overview hiển thị mức pin của năm thiết bị Bluetooth và nút ẩn hoặc hiện từng thiết bị">
+  <img src="docs/screenshots/system.png" width="48%" alt="Thẻ System cho phép bật chỉ số hệ thống, chọn vị trí trên taskbar và chu kỳ cập nhật">
+</p>
+
+**Overview** hiển thị mức pin từng thiết bị. Bấm biểu tượng con mắt để ẩn hoặc hiện thiết bị trên taskbar. Trong **System**, bạn có thể chọn vị trí hiển thị chỉ số và thời gian giữa hai lần cập nhật.
+
+*Ảnh chụp ở chế độ demo với dữ liệu mẫu.*
+
 ## Tải và chạy
 
 Tải `TaskbarWidget.exe` từ [GitHub Releases](https://github.com/btanh258/TaskbarWidget/releases/latest), hoặc biên dịch để tạo `dist\TaskbarWidget.exe`. Chạy file này để chọn cài cho tài khoản Windows hiện tại hoặc chạy trực tiếp. Bản Rust đọc cấu hình hiện có trong `%APPDATA%\TaskbarWidget\settings.txt`. Nhấp chuột phải vào cụm số liệu trên taskbar để mở bảng thiết bị. Bấm biểu tượng thiết bị để đổi hình hoặc bấm nút mắt để ẩn, hiện từng mục trên taskbar. Bảng mở ngay ở thẻ **Overview**. Nhấp chuột phải vào một dòng để ẩn hoặc hiện mục đó trên taskbar, hoặc đổi biểu tượng của thiết bị. Bốn thẻ cài đặt nằm cạnh **Overview**. Trong thẻ **Bluetooth** và **System**, bạn có thể chọn vị trí trên taskbar và chu kỳ cập nhật cho từng nhóm. **General** chứa cỡ chữ, độ lệch vị trí và tùy chọn khởi động cùng Windows. **Tools** chứa các lệnh cập nhật, sao chép thông tin chẩn đoán và trợ giúp.
