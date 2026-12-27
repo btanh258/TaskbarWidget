@@ -236,8 +236,8 @@ impl Painter<'_> {
                         };
                         self.frame([282., y + 7., 114., 27.], 5., edge, self.t.bg);
                         for (choose_left, r, text) in [
-                            (true, [283., y + 8., 44., 25.], "Left"),
-                            (false, [328., y + 8., 67., 25.], "Tray side"),
+                            (true, [283., y + 8., 56., 25.], "Left"),
+                            (false, [339., y + 8., 56., 25.], "Right"),
                         ] {
                             if choose_left == left {
                                 self.fill(r, 4., self.t.card);
@@ -265,7 +265,7 @@ impl Painter<'_> {
                                 CENTER,
                             );
                         }
-                        self.fill([327., y + 8., 1., 25.], 0., edge);
+                        self.fill([339., y + 8., 1., 25.], 0., edge);
                     }
                     Control::Interval(bt) => {
                         let r = [298., y + 7., 98., 27.];

@@ -9,7 +9,7 @@ Bản mặc định viết bằng Rust cho Windows 10/11 x64. Widget hiển th�
   <img src="docs/screenshots/system.png" width="48%" alt="Thẻ System cho phép bật chỉ số hệ thống, chọn vị trí trên taskbar và chu kỳ cập nhật">
 </p>
 
-**Overview** hiển thị mức pin từng thiết bị. Bấm biểu tượng con mắt để ẩn hoặc hiện thiết bị trên taskbar. Trong **System**, bạn có thể chọn vị trí hiển thị chỉ số và thời gian giữa hai lần cập nhật.
+**Overview** hiển thị mức pin từng thiết bị. Bấm biểu tượng con mắt để ẩn hoặc hiện thiết bị trên taskbar. Trong **System** và **Bluetooth**, chọn **Left** hoặc **Right** để đặt từng nhóm ở bên trái hoặc bên phải thanh tác vụ. Bạn có thể đặt chu kỳ cập nhật riêng cho mỗi nhóm.
 
 *Ảnh chụp ở chế độ demo với dữ liệu mẫu.*
 
@@ -37,7 +37,9 @@ Cần Rust stable với target `x86_64-pc-windows-msvc`, Visual Studio Build Too
 
 ## Hiệu năng chạy nền
 
-Hai luồng đọc thiết bị và hệ thống chờ theo chu kỳ riêng. Với cấu hình mặc định, widget đọc chỉ số hệ thống mỗi 2 giây và pin mỗi 60 giây. Khi bảng đóng, widget dừng quét nhóm bị tắt và bỏ qua các bộ đếm không cần hiển thị. Các bộ đếm Windows dùng chung một truy vấn PDH trong mỗi lần lấy mẫu. Thông tin vị trí nút taskbar được đọc trên luồng riêng khi Explorer báo thay đổi, kèm lần kiểm tra định kỳ. Dải taskbar lưu lại font GDI+ và chỉ vẽ lại khi nội dung hoặc bố cục thay đổi. Bộ hẹn giờ nhấp nháy chỉ chạy khi có thiết bị đang hiển thị dưới 10% pin và đang xả.
+Hai luồng đọc thiết bị và hệ thống chờ theo chu kỳ riêng. Với cấu hình mặc định, widget đọc chỉ số hệ thống mỗi 2 giây và pin mỗi 60 giây. Khi bảng đóng, widget dừng quét nhóm bị tắt và bỏ qua các bộ đếm không cần hiển thị. Các bộ đếm Windows dùng chung một truy vấn PDH trong mỗi lần lấy mẫu. Khi nhận được thông báo khóa phiên Windows, widget tạm dừng lấy mẫu hệ thống, quét thiết bị và đo bố cục taskbar. Các tác vụ này tiếp tục khi mở khóa.
+
+Widget đo lại vị trí nút taskbar khi Explorer báo thay đổi bố cục. Nếu nhận được thông báo từ Explorer và kích thước taskbar cùng vùng khay hệ thống vẫn ổn định, widget kiểm tra nhanh mỗi 10 giây và quét đầy đủ sau khoảng 30 giây. Dải taskbar dùng lại kích thước chữ đã đo cho các mục không thay đổi. Bảng điều khiển dùng lại bộ đệm khi cuộn và giải phóng bộ đệm khi đóng. Bộ hẹn giờ nhấp nháy chỉ chạy khi có thiết bị đang hiển thị dưới 10% pin và đang xả.
 
 Tiến trình hiển thị và đọc cảm biến chạy native. Tùy chọn khởi động với quyền quản trị dùng Windows PowerShell và Task Scheduler khi thay đổi cài đặt. Gỡ bản đã cài từ **Tools → Uninstall widget**.
 

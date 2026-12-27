@@ -168,7 +168,7 @@ impl Workers {
             rx,
         )
     }
-    pub fn configure(&mut self, s: &Settings, panel: bool, force: bool) {
+    pub fn configure(&mut self, s: &Settings, panel: bool, force: bool, locked: bool) {
         for (i, (on, seconds, tx)) in [
             (s.system, s.seconds, &self.system),
             (s.devices, s.battery_seconds, &self.devices),
@@ -181,7 +181,7 @@ impl Workers {
             } else {
                 Demand::ALL
             };
-            let next = (on || panel).then(|| Plan {
+            let next = (!locked && (on || panel)).then(|| Plan {
                 period: Duration::from_secs(seconds),
                 demand,
             });
@@ -190,5 +190,40 @@ impl Workers {
                 self.schedule[i] = next;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locked_session_stops_both_pollers_and_unlock_restores_intervals() {
+        let settings = Settings::parse(None);
+        let (system, sys) = mpsc::channel();
+        let (devices, bt) = mpsc::channel();
+        let mut workers = Workers {
+            system,
+            devices,
+            layout: mpsc::sync_channel(1).0,
+            schedule: [None, None],
+        };
+        workers.configure(&settings, true, false, false);
+        assert_eq!(sys.try_recv().unwrap().unwrap().demand, Demand::ALL);
+        assert!(bt.try_recv().unwrap().is_some());
+        workers.configure(&settings, true, false, true);
+        assert!(sys.try_recv().unwrap().is_none());
+        assert!(bt.try_recv().unwrap().is_none());
+        workers.configure(&settings, false, false, false);
+        let plan = sys.try_recv().unwrap().unwrap();
+        assert_eq!(plan.period, Duration::from_secs(2));
+        assert_eq!(plan.demand, Demand::visible(&settings));
+        assert_eq!(
+            bt.try_recv().unwrap().unwrap().period,
+            Duration::from_secs(60)
+        );
+        workers.configure(&settings, false, false, false);
+        assert!(sys.try_recv().is_err());
+        assert!(bt.try_recv().is_err());
     }
 }

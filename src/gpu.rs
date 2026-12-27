@@ -12,6 +12,25 @@ fn system_library(name: &str) -> Option<Library> {
     }
     unsafe { Library::new(PathBuf::from(String::from_utf16_lossy(&buffer[..n])).join(name)) }.ok()
 }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Metrics {
+    pub temperature: bool,
+    pub power: bool,
+    pub clock: bool,
+    pub memory: bool,
+}
+impl Metrics {
+    pub const ALL: Self = Self {
+        temperature: true,
+        power: true,
+        clock: true,
+        memory: true,
+    };
+    pub fn any(self) -> bool {
+        self.temperature || self.power || self.clock || self.memory
+    }
+}
+
 struct Nvml {
     lib: Library,
     devices: Vec<*mut c_void>,
@@ -42,7 +61,7 @@ impl Nvml {
             Some(Self { lib, devices })
         }
     }
-    fn sample(&self, luid: &str) -> Gpu {
+    fn sample(&self, luid: &str, want: Metrics) -> Gpu {
         unsafe {
             let Some(d) = self.devices.iter().find(|&&d| {
                 type Luid = unsafe extern "C" fn(*mut c_void, *mut u8, u32, *mut u32) -> i32;
@@ -67,21 +86,36 @@ impl Nvml {
                 let mut v = 0;
                 (f(*d, kind, &mut v) == 0 && v > 0).then_some(v)
             };
-            let watts = self
-                .lib
-                .get::<unsafe extern "C" fn(*mut c_void, *mut u32) -> i32>(
-                    b"nvmlDeviceGetPowerUsage",
-                )
-                .ok()
-                .and_then(|f| {
-                    let mut v = 0;
-                    (f(*d, &mut v) == 0 && v > 0).then_some(v as f64 / 1000.)
-                });
+            let watts = if want.power {
+                self.lib
+                    .get::<unsafe extern "C" fn(*mut c_void, *mut u32) -> i32>(
+                        b"nvmlDeviceGetPowerUsage",
+                    )
+                    .ok()
+                    .and_then(|f| {
+                        let mut v = 0;
+                        (f(*d, &mut v) == 0 && v > 0).then_some(v as f64 / 1000.)
+                    })
+            } else {
+                None
+            };
             Gpu {
-                temp: get(b"nvmlDeviceGetTemperature", 0).map(f64::from),
+                temp: if want.temperature {
+                    get(b"nvmlDeviceGetTemperature", 0).map(f64::from)
+                } else {
+                    None
+                },
                 watts,
-                clock: get(b"nvmlDeviceGetClockInfo", 0),
-                memory: get(b"nvmlDeviceGetClockInfo", 2),
+                clock: if want.clock {
+                    get(b"nvmlDeviceGetClockInfo", 0)
+                } else {
+                    None
+                },
+                memory: if want.memory {
+                    get(b"nvmlDeviceGetClockInfo", 2)
+                } else {
+                    None
+                },
             }
         }
     }
@@ -171,7 +205,7 @@ impl Adl {
             Some(s)
         }
     }
-    fn sample(&self, name: &str) -> Gpu {
+    fn sample(&self, name: &str, want: Metrics) -> Gpu {
         unsafe {
             let mut result = Gpu::default();
             let mut bus = None;
@@ -207,47 +241,56 @@ impl Adl {
                     let mut v = 0;
                     (f(self.ctx, a.index, kind, &mut v) == 0 && v > 0).then_some(v)
                 };
-                result.watts = result
-                    .watts
-                    .or_else(|| {
-                        sensor(73)
-                            .or_else(|| sensor(23))
-                            .filter(|v| *v < 1000)
-                            .map(f64::from)
-                    })
-                    .or_else(|| {
-                        (0..4).find_map(|i| {
-                            query(b"ADL2_Overdrive6_CurrentPower_Get", i)
-                                .filter(|v| *v < 256000)
-                                .map(|v| v as f64 / 256.)
+                if want.power {
+                    result.watts = result
+                        .watts
+                        .or_else(|| {
+                            sensor(73)
+                                .or_else(|| sensor(23))
+                                .filter(|v| *v < 1000)
+                                .map(f64::from)
                         })
-                    });
-                result.temp = result
-                    .temp
-                    .or_else(|| {
-                        sensor(8)
-                            .or_else(|| sensor(28))
-                            .filter(|v| *v < 150)
-                            .map(f64::from)
-                    })
-                    .or_else(|| {
-                        query(b"ADL2_OverdriveN_Temperature_Get", 1)
-                            .map(|v| v as f64 / 1000.)
-                            .filter(|v| *v > 0. && *v < 150.)
-                    })
-                    .or_else(|| {
-                        let f = self
-                            .lib
-                            .get::<One>(b"ADL2_Overdrive5_Temperature_Get")
-                            .ok()?;
-                        let mut t = [8, 0];
-                        (f(self.ctx, a.index, 0, t.as_mut_ptr()) == 0
-                            && (1..150000).contains(&t[1]))
-                        .then_some(t[1] as f64 / 1000.)
-                    });
-                result.clock = result.clock.or_else(|| sensor(1));
-                result.memory = result.memory.or_else(|| sensor(2));
-                if (result.clock.is_none() || result.memory.is_none())
+                        .or_else(|| {
+                            (0..4).find_map(|i| {
+                                query(b"ADL2_Overdrive6_CurrentPower_Get", i)
+                                    .filter(|v| *v < 256000)
+                                    .map(|v| v as f64 / 256.)
+                            })
+                        });
+                }
+                if want.temperature {
+                    result.temp = result
+                        .temp
+                        .or_else(|| {
+                            sensor(8)
+                                .or_else(|| sensor(28))
+                                .filter(|v| *v < 150)
+                                .map(f64::from)
+                        })
+                        .or_else(|| {
+                            query(b"ADL2_OverdriveN_Temperature_Get", 1)
+                                .map(|v| v as f64 / 1000.)
+                                .filter(|v| *v > 0. && *v < 150.)
+                        })
+                        .or_else(|| {
+                            let f = self
+                                .lib
+                                .get::<One>(b"ADL2_Overdrive5_Temperature_Get")
+                                .ok()?;
+                            let mut t = [8, 0];
+                            (f(self.ctx, a.index, 0, t.as_mut_ptr()) == 0
+                                && (1..150000).contains(&t[1]))
+                            .then_some(t[1] as f64 / 1000.)
+                        });
+                }
+                if want.clock {
+                    result.clock = result.clock.or_else(|| sensor(1));
+                }
+                if want.memory {
+                    result.memory = result.memory.or_else(|| sensor(2));
+                }
+                if ((want.clock && result.clock.is_none())
+                    || (want.memory && result.memory.is_none()))
                     && let Ok(f) = self
                         .lib
                         .get::<Query>(b"ADL2_OverdriveN_PerformanceStatus_Get")
@@ -256,14 +299,18 @@ impl Adl {
                     if f(self.ctx, a.index, data.as_mut_ptr()) == 0 {
                         let mhz =
                             |v: i32| (100..1_000_000).contains(&v).then_some((v / 100) as u32);
-                        result.clock = result.clock.or_else(|| mhz(data[0]));
-                        result.memory = result.memory.or_else(|| mhz(data[1]));
+                        if want.clock {
+                            result.clock = result.clock.or_else(|| mhz(data[0]));
+                        }
+                        if want.memory {
+                            result.memory = result.memory.or_else(|| mhz(data[1]));
+                        }
                     }
                 }
-                if result.clock.is_some()
-                    && result.memory.is_some()
-                    && result.temp.is_some()
-                    && result.watts.is_some()
+                if (!want.clock || result.clock.is_some())
+                    && (!want.memory || result.memory.is_some())
+                    && (!want.temperature || result.temp.is_some())
+                    && (!want.power || result.watts.is_some())
                 {
                     break;
                 }
@@ -341,13 +388,13 @@ impl Vendor {
             self.nv.is_some()
         )
     }
-    pub fn sample(&self, key: Option<&str>) -> Gpu {
+    pub fn sample(&self, key: Option<&str>, want: Metrics) -> Gpu {
         let Some((key, (vendor, name))) = key.and_then(|k| self.map.get(k).map(|v| (k, v))) else {
             return Gpu::default();
         };
         match vendor {
-            0x1002 => self.amd.as_ref().map(|d| d.sample(name)),
-            0x10de => self.nv.as_ref().map(|d| d.sample(key)),
+            0x1002 => self.amd.as_ref().map(|d| d.sample(name, want)),
+            0x10de => self.nv.as_ref().map(|d| d.sample(key, want)),
             _ => None,
         }
         .unwrap_or_default()

@@ -16,6 +16,48 @@ pub struct Space {
     pub buttons: Vec<(i32, i32)>,
 }
 
+impl Space {
+    fn frame() -> Option<Self> {
+        unsafe {
+            let tb = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
+            let mut bounds = RECT::default();
+            GetWindowRect(tb, &mut bounds).ok()?;
+            let width = bounds.right - bounds.left;
+            if width <= bounds.bottom - bounds.top {
+                return None;
+            }
+            let dpi = GetDpiForWindow(tb).max(96);
+            let tray = FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None)
+                .ok()
+                .and_then(|h| {
+                    let mut r = RECT::default();
+                    GetWindowRect(h, &mut r).ok()?;
+                    Some(r.left - bounds.left)
+                })
+                .unwrap_or(width - 300 * dpi as i32 / 96)
+                .clamp(0, width);
+            Some(Self {
+                parent: tb.0 as _,
+                bounds,
+                tray,
+                dpi,
+                buttons: Vec::new(),
+            })
+        }
+    }
+
+    // A cheap Win32 check between full UI Automation scans. Buttons may
+    // change independently, so shell events and a periodic full scan remain.
+    pub fn frame_unchanged(&self) -> bool {
+        Self::frame().is_some_and(|next| {
+            next.parent == self.parent
+                && next.bounds == self.bounds
+                && next.tray == self.tray
+                && next.dpi == self.dpi
+        })
+    }
+}
+
 pub fn tray_overflow_open() -> bool {
     [
         w!("TopLevelWindowForOverflowXamlIsland"),
@@ -116,23 +158,10 @@ impl Inspector {
     }
     pub fn measure(&self) -> Option<Space> {
         unsafe {
-            let tb = FindWindowW(w!("Shell_TrayWnd"), None).ok()?;
-            let mut bounds = RECT::default();
-            GetWindowRect(tb, &mut bounds).ok()?;
-            let width = bounds.right - bounds.left;
-            if width <= bounds.bottom - bounds.top {
-                return None;
-            }
-            let dpi = GetDpiForWindow(tb).max(96);
-            let tray = FindWindowExW(Some(tb), None, w!("TrayNotifyWnd"), None)
-                .ok()
-                .and_then(|h| {
-                    let mut r = RECT::default();
-                    GetWindowRect(h, &mut r).ok()?;
-                    Some(r.left - bounds.left)
-                })
-                .unwrap_or(width - 300 * dpi as i32 / 96)
-                .clamp(0, width);
+            let mut space = Space::frame()?;
+            let tb = windows::Win32::Foundation::HWND(space.parent as _);
+            let bounds = space.bounds;
+            let tray = space.tray;
             let root = self.automation.ElementFromHandle(tb).ok()?;
             let elements = root
                 .FindAllBuildCache(TreeScope_Descendants, &self.filter, &self.cache)
@@ -158,13 +187,8 @@ impl Inspector {
             }
             buttons.sort_unstable();
             buttons.dedup();
-            Some(Space {
-                parent: tb.0 as _,
-                bounds,
-                tray,
-                dpi,
-                buttons,
-            })
+            space.buttons = buttons;
+            Some(space)
         }
     }
 }

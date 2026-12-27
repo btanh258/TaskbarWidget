@@ -15,7 +15,15 @@ use windows::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{LibraryLoader::GetModuleHandleW, Registry::*, Threading::CreateMutexW},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            Registry::*,
+            RemoteDesktop::{
+                NOTIFY_FOR_THIS_SESSION, WTSRegisterSessionNotification,
+                WTSUnRegisterSessionNotification,
+            },
+            Threading::CreateMutexW,
+        },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
     core::{HSTRING, PCWSTR, Result, w},
@@ -67,44 +75,61 @@ impl Paint {
             scale,
             separator: 0.,
         };
-        p.measure(hwnd);
+        p.measure(hwnd, &[]);
         p
     }
-    fn measure(&mut self, hwnd: HWND) {
+    fn measure(&mut self, hwnd: HWND, previous: &[Item]) {
         unsafe {
             let dc = GetDC(Some(hwnd));
             if let Some(c) = Canvas::for_measurement(dc) {
                 self.widths.clear();
-                self.segments.clear();
-                self.separator = c.measure(
-                    if self.items.first().is_some_and(|r| r.kind.is_none()) {
-                        " | "
-                    } else {
-                        "|"
-                    },
-                    NORMAL,
-                    self.size,
-                ) + 12. * self.scale;
+
+                if self.separator == 0.
+                    || previous.first().is_some_and(|r| r.kind.is_none())
+                        != self.items.first().is_some_and(|r| r.kind.is_none())
+                {
+                    self.separator = c.measure(
+                        if self.items.first().is_some_and(|r| r.kind.is_none()) {
+                            " | "
+                        } else {
+                            "|"
+                        },
+                        NORMAL,
+                        self.size,
+                    ) + 12. * self.scale;
+                }
+                self.segments
+                    .resize_with(self.items.len(), Segment::default);
                 let mut width = 12. * self.scale;
                 for (i, r) in self.items.iter().enumerate() {
-                    let label = c.measure(&r.label, BOLD, self.size);
-                    let value = c.measure(&r.value, NORMAL, self.size);
-                    let bolt = if r.charging {
-                        c.measure("\u{e945}", GLYPH, self.bolt_size())
-                    } else {
-                        0.
-                    };
+                    // Measurements are valid for this Paint's font and DPI. Only
+                    // retain one segment per item, even for rapidly changing values.
+                    let old = previous.get(i);
+                    let mut seg = std::mem::take(&mut self.segments[i]);
+                    if old.is_none_or(|o| o.label != r.label) {
+                        seg.label = c.measure(&r.label, BOLD, self.size);
+                    }
+                    if old.is_none_or(|o| o.value != r.value) {
+                        seg.value = c.measure(&r.value, NORMAL, self.size);
+                    }
+                    if old.is_none_or(|o| o.charging != r.charging) {
+                        seg.bolt = if r.charging {
+                            c.measure("\u{e945}", GLYPH, self.bolt_size())
+                        } else {
+                            0.
+                        };
+                    }
                     width += if i > 0 { self.separator } else { 0. };
-                    width += label
-                        + value
-                        + bolt
+                    width += seg.label
+                        + seg.value
+                        + seg.bolt
                         + if r.kind.is_some() {
                             self.icon_size() + 4. * self.scale
                         } else {
                             0.
                         };
                     self.widths.push(width.ceil() as _);
-                    self.segments.push(Segment { label, value, bolt });
+                    self.segments[i] = seg;
                 }
             }
             ReleaseDC(Some(hwnd), dc);
@@ -242,6 +267,27 @@ impl Paint {
         }
     }
 }
+// Focus changes and title/flash notifications are frequent, but do not
+// add or remove taskbar buttons. Keep the structural events immediate.
+fn layout_event(event: u32) -> bool {
+    matches!(
+        event & !HSHELL_HIGHBIT,
+        HSHELL_WINDOWCREATED
+            | HSHELL_WINDOWDESTROYED
+            | HSHELL_WINDOWREPLACED
+            | HSHELL_WINDOWREPLACING
+            | HSHELL_MONITORCHANGED
+            | HSHELL_ACCESSIBILITYSTATE
+    )
+}
+
+// GetMessageW also returns timers from other windows on the UI thread
+// and callbacks owned by Windows. Dispatch those to their actual handlers.
+fn owner_timer(msg: &MSG, owner: HWND) -> bool {
+    msg.hwnd == owner && msg.lParam.0 == 0 && matches!(msg.wParam.0, 1..=4)
+}
+
+const SESSION_CHANGE: u32 = WM_APP + 14;
 static SHELL_MESSAGES: std::sync::OnceLock<(u32, u32)> = std::sync::OnceLock::new();
 unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     unsafe {
@@ -262,6 +308,10 @@ unsafe extern "system" fn window_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
             return LRESULT(0);
         }
         match msg {
+            WM_WTSSESSION_CHANGE => {
+                let _ = PostMessageW(Some(hwnd), SESSION_CHANGE, wp, lp);
+                LRESULT(0)
+            }
             TRAY if matches!(lp.0 as u32, WM_LBUTTONUP | WM_RBUTTONUP) => {
                 let _ = PostMessageW(Some(hwnd), WM_APP + 22, wp, lp);
                 LRESULT(0)
@@ -462,11 +512,12 @@ impl Strip {
                 self.dpi = space.dpi;
             } else if (*p).items != items || (*p).light != light {
                 let paint = &mut *p;
+                paint.dirty |= paint.light != light
+                    || paint.items.get(..paint.visible) != items.get(..paint.visible);
                 paint.light = light;
-                paint.dirty = true;
                 if paint.items != items {
-                    paint.items = items;
-                    paint.measure(h);
+                    let previous = std::mem::replace(&mut paint.items, items);
+                    paint.measure(h, &previous);
                     paint.visible = paint.visible.min(paint.items.len());
                 }
             }
@@ -575,9 +626,26 @@ struct App {
     bars: [Strip; 2],
     tray: bool,
     blink: bool,
+    locked: bool,
     light: bool,
 }
 impl App {
+    fn tracking(&self) -> bool {
+        !self.locked && (self.settings.system || self.settings.devices)
+    }
+    fn request_layout(&self) {
+        if self.tracking() {
+            let _ = self.workers.layout.try_send(());
+        }
+    }
+    fn configure_workers(&mut self, force: bool) {
+        self.workers.configure(
+            &self.settings,
+            self.panel.needs_readings(),
+            force,
+            self.locked,
+        );
+    }
     fn tray(&mut self, on: bool) {
         if self.tray == on {
             return;
@@ -641,7 +709,7 @@ impl App {
             }
         }
         self.tray(!visible);
-        let blinking = self.bars[1].blink(false);
+        let blinking = !self.locked && self.bars[1].blink(false);
         if blinking != self.blink {
             unsafe {
                 if blinking {
@@ -740,13 +808,14 @@ impl App {
                 let _ = ShowWindow(self.panel.window, SW_HIDE);
             }
         }
-        self.workers.configure(&self.settings, show, false);
+        self.configure_workers(false);
     }
     fn action(&mut self, a: Action) {
         match a {
             Action::Close => self.panel(false, None, false),
             Action::Tab(tab) => {
                 self.panel.select_tab(tab);
+                self.configure_workers(false);
                 self.panel.update(&self.rows, &self.settings, self.light);
             }
             Action::Position { bluetooth, left } => {
@@ -766,7 +835,7 @@ impl App {
             }
             Action::Refresh => {
                 if self.panel.begin_refresh() {
-                    self.workers.configure(&self.settings, true, true);
+                    self.configure_workers(true);
                 }
             }
             Action::Command(id) => self.command(id),
@@ -802,8 +871,10 @@ impl App {
         if let Err(e) = self.settings.save() {
             crate::maintenance::notice(&e.to_string());
         }
-        self.workers
-            .configure(&self.settings, self.panel.visible(), false);
+        self.configure_workers(false);
+        if self.space.is_none() {
+            self.request_layout();
+        }
         self.render();
     }
     fn check_updates(&mut self, manual: bool) {
@@ -1014,15 +1085,17 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
             bars: Default::default(),
             tray: false,
             blink: false,
+            locked: false,
             light: light_theme(),
         };
         app.tray(true);
-        app.workers.configure(&app.settings, false, true);
-        let _ = app.workers.layout.try_send(());
+        app.configure_workers(true);
+        app.request_layout();
         let shell = RegisterWindowMessageW(w!("SHELLHOOK"));
         let created = RegisterWindowMessageW(w!("TaskbarCreated"));
         let _ = SHELL_MESSAGES.set((shell, created));
-        let _ = RegisterShellHookWindow(owner);
+        let hook = RegisterShellHookWindow(owner).as_bool() && shell != 0;
+        let session = WTSRegisterSessionNotification(owner, NOTIFY_FOR_THIS_SESSION).is_ok();
         SetTimer(Some(owner), 1, 10000, None);
         if welcome {
             app.panel(true, None, open_settings);
@@ -1039,6 +1112,19 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
             }
             match msg.message {
                 RESULT => app.collect(),
+                SESSION_CHANGE | WM_WTSSESSION_CHANGE => {
+                    let locked = match msg.wParam.0 as u32 {
+                        WTS_SESSION_LOCK => true,
+                        WTS_SESSION_UNLOCK => false,
+                        _ => continue,
+                    };
+                    if locked != app.locked {
+                        app.locked = locked;
+                        app.configure_workers(false);
+                        app.render();
+                        app.request_layout();
+                    }
+                }
                 OPEN => {
                     if msg.wParam.0 == 2 {
                         if app.panel.visible() {
@@ -1101,7 +1187,7 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
                         }
                     }
                 }
-                WM_TIMER if msg.hwnd == app.panel.window => {
+                WM_TIMER if !owner_timer(&msg, owner) => {
                     DispatchMessageW(&msg);
                 }
                 WM_TIMER if msg.wParam.0 == 4 => {
@@ -1115,18 +1201,26 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
                     if msg.wParam.0 == 2 {
                         let _ = KillTimer(Some(owner), 2);
                     }
-                    if app.settings.system || app.settings.devices {
-                        let _ = app.workers.layout.try_send(());
+                    // Never skip a confirmation, an Explorer restart or a frame change.
+                    if msg.wParam.0 == 1
+                        && hook
+                        && app.tracking()
+                        && app.space_at.elapsed() < Duration::from_secs(29)
+                        && app.space.as_ref().is_some_and(Space::frame_unchanged)
+                    {
+                        continue;
                     }
+                    app.request_layout();
                 }
                 n if n == created || n == WM_APP + 12 => {
                     app.tray = false;
                     app.space = None;
                     app.render();
-                    let _ = app.workers.layout.try_send(());
+                    app.request_layout();
                 }
                 n if n == shell || n == WM_APP + 11 => {
-                    if app.settings.system || app.settings.devices {
+                    if app.tracking() && (app.space.is_none() || layout_event(msg.wParam.0 as u32))
+                    {
                         SetTimer(Some(owner), 2, 250, None);
                     }
                 }
@@ -1135,13 +1229,16 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
                 {
                     app.light = light_theme();
                     app.render();
-                    let _ = app.workers.layout.try_send(());
+                    app.request_layout();
                 }
                 _ => {
                     let _ = TranslateMessage(&msg);
                     DispatchMessageW(&msg);
                 }
             }
+        }
+        if session {
+            let _ = WTSUnRegisterSessionNotification(owner);
         }
         let _ = DeregisterShellHookWindow(owner);
         app.tray(false);
@@ -1157,6 +1254,40 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn foreign_timers_never_trigger_layout_or_update_checks() {
+        let owner = HWND(42usize as _);
+        let mut timer = MSG {
+            hwnd: owner,
+            message: WM_TIMER,
+            wParam: WPARAM(1),
+            ..Default::default()
+        };
+        assert!(owner_timer(&timer, owner));
+        timer.hwnd = HWND::default();
+        assert!(!owner_timer(&timer, owner));
+        timer.hwnd = owner;
+        timer.wParam = WPARAM(31676);
+        assert!(!owner_timer(&timer, owner));
+        timer.wParam = WPARAM(4);
+        timer.lParam = LPARAM(1);
+        assert!(!owner_timer(&timer, owner));
+    }
+    #[test]
+    fn shell_notifications_distinguish_focus_from_layout_changes() {
+        for event in [HSHELL_WINDOWACTIVATED, HSHELL_REDRAW, HSHELL_APPCOMMAND] {
+            assert!(!layout_event(event));
+            assert!(!layout_event(event | HSHELL_HIGHBIT));
+        }
+        for event in [
+            HSHELL_WINDOWCREATED,
+            HSHELL_WINDOWDESTROYED,
+            HSHELL_WINDOWREPLACED,
+            HSHELL_MONITORCHANGED,
+        ] {
+            assert!(layout_event(event));
+        }
+    }
     #[test]
     fn low_battery_blinks_only_below_ten_while_discharging() {
         let s = Settings::parse(None);

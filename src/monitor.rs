@@ -11,7 +11,7 @@ use windows::{
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Demand {
     pub cpu: bool,
-    pub gpu: bool,
+    pub gpu: crate::gpu::Metrics,
     pub vram: bool,
     pub ram: bool,
     pub disk: bool,
@@ -21,7 +21,7 @@ pub struct Demand {
 impl Demand {
     pub const ALL: Self = Self {
         cpu: true,
-        gpu: true,
+        gpu: crate::gpu::Metrics::ALL,
         vram: true,
         ram: true,
         disk: true,
@@ -32,9 +32,12 @@ impl Demand {
         let on = |k: &str| !s.hidden.contains(k);
         Self {
             cpu: on("sys:cpu") || on("sys:cpupower"),
-            gpu: ["sys:gpu", "sys:gpupower", "sys:gpuclk", "sys:memclk"]
-                .iter()
-                .any(|k| on(k)),
+            gpu: crate::gpu::Metrics {
+                temperature: on("sys:gpu"),
+                power: on("sys:gpupower"),
+                clock: on("sys:gpuclk"),
+                memory: on("sys:memclk"),
+            },
             vram: on("sys:vram"),
             ram: on("sys:ram"),
             disk: on("sys:disk"),
@@ -73,7 +76,7 @@ impl Counters {
             // shared by the taskbar and the open device panel.
             for (needed, path, dest) in [
                 (
-                    demand.gpu || demand.vram,
+                    demand.gpu.any() || demand.vram,
                     r"\GPU Engine(*)\Utilization Percentage",
                     &mut self.gpu,
                 ),
@@ -376,8 +379,9 @@ impl Monitor {
         if self.selected_gpu.as_ref() != chosen {
             self.selected_gpu = chosen.cloned();
         }
-        let extra = if self.demand.gpu {
-            self.sensors.gpu(chosen.map(String::as_str))
+        let extra = if self.demand.gpu.any() {
+            self.sensors
+                .gpu(chosen.map(String::as_str), self.demand.gpu)
         } else {
             Default::default()
         };
@@ -494,6 +498,18 @@ mod tests {
         );
         assert_eq!(engine.index, 12);
         assert!(Engine::parse(&[]).is_none());
+    }
+    #[test]
+    fn gpu_queries_follow_visible_metrics() {
+        let mut s = crate::settings::Settings::parse(None);
+        let gpu = Demand::visible(&s).gpu;
+        assert!(gpu.temperature && gpu.power && !gpu.clock && !gpu.memory);
+        s.hidden
+            .extend(["sys:gpu", "sys:gpupower"].map(String::from));
+        assert!(!Demand::visible(&s).gpu.any());
+        s.hidden.remove("sys:memclk");
+        let gpu = Demand::visible(&s).gpu;
+        assert!(gpu.any() && gpu.memory && !gpu.temperature && !gpu.power && !gpu.clock);
     }
     #[test]
     fn cpu_uses_two_samples() {

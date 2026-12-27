@@ -376,7 +376,7 @@ pub struct Gpu {
 pub struct Sensors {
     package: Option<Package>,
     next_probe: Instant,
-    disk: Option<(OwnedHandle, u32)>,
+    disk: std::cell::OnceCell<Option<(OwnedHandle, u32)>>,
     last_disk: Option<(Instant, Option<i16>)>,
     wmi_failed: bool,
     adapter: Option<Adapter>,
@@ -387,7 +387,7 @@ impl Sensors {
         Self {
             package: None,
             next_probe: Instant::now(),
-            disk: system_disk(),
+            disk: Default::default(),
             last_disk: None,
             wmi_failed: false,
             adapter: None,
@@ -410,8 +410,14 @@ impl Sensors {
             .map(|v| v.details())
             .unwrap_or_else(|| "GPU sensors inactive".into())
     }
-    pub fn gpu(&mut self, key: Option<&str>) -> Gpu {
-        let mut result = self.vendor.get_or_init(crate::gpu::Vendor::new).sample(key);
+    pub fn gpu(&mut self, key: Option<&str>, metrics: crate::gpu::Metrics) -> Gpu {
+        let mut result = self
+            .vendor
+            .get_or_init(crate::gpu::Vendor::new)
+            .sample(key, metrics);
+        if !metrics.temperature && (!metrics.memory || result.memory.is_some()) {
+            return result;
+        }
         let Some(key) = key else { return result };
         if self.adapter.as_ref().is_none_or(|a| a.key != key) {
             self.adapter = Adapter::new(key);
@@ -426,10 +432,13 @@ impl Sensors {
             };
             let rc = unsafe { D3DKMTQueryAdapterInfo(&q) };
             if rc == 0 {
-                if (1..1500).contains(&p.temp) {
+                if metrics.temperature && (1..1500).contains(&p.temp) {
                     result.temp = Some(f64::from(p.temp) / 10.);
                 }
-                if result.memory.is_none() && (1_000_000..10_000_000_000).contains(&p.memory) {
+                if metrics.memory
+                    && result.memory.is_none()
+                    && (1_000_000..10_000_000_000).contains(&p.memory)
+                {
                     result.memory = Some((p.memory / 1_000_000) as _);
                 }
             } else if rc as u32 == 0xc0000008 {
@@ -446,6 +455,7 @@ impl Sensors {
         }
         let v = self
             .disk
+            .get_or_init(system_disk)
             .as_ref()
             .and_then(|(disk, n)| disk_temp(disk).or_else(|| ata_temperature(disk, *n)))
             .or_else(|| {

@@ -353,7 +353,52 @@ impl ScrollBar {
         (((top - TRACK_START) / self.travel).clamp(0., 1.) * self.max as f32).round() as i32
     }
 }
+// A single compatible bitmap is sufficient while the panel is visible.
+// Release it on hide so a high-DPI flyout does not grow the background footprint.
+struct BackBuffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    original: HGDIOBJ,
+    size: (i32, i32),
+}
+impl BackBuffer {
+    fn new(target: HDC, size: (i32, i32)) -> Option<Self> {
+        unsafe {
+            let dc = CreateCompatibleDC(Some(target));
+            if dc.is_invalid() {
+                return None;
+            }
+            let bitmap = CreateCompatibleBitmap(target, size.0, size.1);
+            if bitmap.is_invalid() {
+                let _ = DeleteDC(dc);
+                return None;
+            }
+            let original = SelectObject(dc, bitmap.into());
+            if original.is_invalid() {
+                let _ = DeleteObject(bitmap.into());
+                let _ = DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                original,
+                size,
+            })
+        }
+    }
+}
+impl Drop for BackBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.original);
+            let _ = DeleteObject(self.bitmap.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
 struct View {
+    buffer: Option<BackBuffer>,
     owner: HWND,
     bar_hover: bool,
     drag: Option<f32>,
@@ -526,7 +571,10 @@ impl Painter<'_> {
             }
             let tile = [20., y + 8., 29., 29.];
             if row.system {
-                self.fill(tile, 6., self.t.card);
+                if y + OVERVIEW_ROW as f32 - self.offset > self.top && y - self.offset < self.height
+                {
+                    self.fill(tile, 6., self.t.card);
+                }
             } else {
                 self.hit(tile, Action::Icon(row.key.clone()), 6., true, true);
             }
@@ -607,6 +655,7 @@ impl Panel {
                 None,
             )?;
             let state = Box::new(RefCell::new(View {
+                buffer: None,
                 owner,
                 bar_hover: false,
                 drag: None,
@@ -648,6 +697,11 @@ impl Panel {
                 hidden_at: None,
             })
         }
+    }
+    pub fn needs_readings(&self) -> bool {
+        // Tools can copy a full diagnostics snapshot. The other settings
+        // tabs only need the metrics already visible on the taskbar.
+        self.visible() && matches!(self.state.borrow().tab, Tab::Overview | Tab::Tools)
     }
     pub fn visible(&self) -> bool {
         unsafe { IsWindowVisible(self.window).as_bool() }
@@ -1135,42 +1189,42 @@ pub unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
         };
         match msg {
             WM_ERASEBKGND => LRESULT(1),
+            WM_SHOWWINDOW if wp.0 == 0 => {
+                state.borrow_mut().buffer = None;
+                DefWindowProcW(hwnd, msg, wp, lp)
+            }
             WM_PAINT => {
                 let mut ps = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut ps);
                 let mut r = RECT::default();
                 let _ = GetClientRect(hwnd, &mut r);
-                let mem = CreateCompatibleDC(Some(dc));
-                let bmp = CreateCompatibleBitmap(dc, r.right, r.bottom);
-                if !mem.is_invalid() && !bmp.is_invalid() {
-                    let old = SelectObject(mem, bmp.into());
+                let mut v = state.borrow_mut();
+                let size = (r.right, r.bottom);
+                if v.buffer.as_ref().is_none_or(|b| b.size != size) {
+                    v.buffer = BackBuffer::new(dc, size);
+                }
+                if let Some(mem) = v.buffer.as_ref().map(|b| b.dc) {
+                    if let Some(c) = Canvas::from_dc(mem, v.dpi) {
+                        v.paint(&c);
+                    }
+                    if let Ok(icon) = LoadIconW(instance().ok(), windows::core::PCWSTR(1usize as _))
                     {
-                        let mut v = state.borrow_mut();
-                        if let Some(c) = Canvas::from_dc(mem, v.dpi) {
-                            v.paint(&c);
-                        }
-                        if let Ok(icon) =
-                            LoadIconW(instance().ok(), windows::core::PCWSTR(1usize as _))
-                        {
-                            let px = |n: f32| (n * v.dpi).round() as i32;
-                            let _ = DrawIconEx(
-                                mem,
-                                px(20.),
-                                px(16.),
-                                icon,
-                                px(32.),
-                                px(32.),
-                                0,
-                                None,
-                                DI_NORMAL,
-                            );
-                        }
+                        let px = |n: f32| (n * v.dpi).round() as i32;
+                        let _ = DrawIconEx(
+                            mem,
+                            px(20.),
+                            px(16.),
+                            icon,
+                            px(32.),
+                            px(32.),
+                            0,
+                            None,
+                            DI_NORMAL,
+                        );
                     }
                     let _ = BitBlt(dc, 0, 0, r.right, r.bottom, Some(mem), 0, 0, SRCCOPY);
-                    SelectObject(mem, old);
                 }
-                let _ = DeleteObject(bmp.into());
-                let _ = DeleteDC(mem);
+                drop(v);
                 let _ = EndPaint(hwnd, &ps);
                 LRESULT(0)
             }
