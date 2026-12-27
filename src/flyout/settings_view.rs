@@ -4,8 +4,6 @@ pub(super) const WIDTH: i32 = 416;
 pub(super) const HEIGHT: i32 = 452;
 pub(super) const HEADER: i32 = 108;
 pub(super) const FOOTER: i32 = 48;
-const ROW: i32 = 41;
-const GROUP: i32 = 37;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Tab {
@@ -90,7 +88,7 @@ impl Tab {
         }
     }
     pub(super) fn body_height(self, driver: bool) -> i32 {
-        10 + self
+        6 + self
             .groups()
             .iter()
             .map(|(_, rows)| GROUP + ROW * rows.iter().filter(|r| r.visible(driver)).count() as i32)
@@ -142,7 +140,7 @@ impl Painter<'_> {
         self.text(
             "Taskbar Widget",
             BOLD,
-            20,
+            18,
             self.t.text,
             [59., 12., 230., 42.],
             LEFT,
@@ -163,7 +161,7 @@ impl Painter<'_> {
             self.text(
                 tab.label(),
                 SEGOE_UI_BOLD,
-                14,
+                SECONDARY_SIZE,
                 if active { accent } else { self.t.text },
                 r,
                 CENTER,
@@ -180,14 +178,7 @@ impl Painter<'_> {
         }
         let mut y = self.top;
         for &(label, controls) in v.tab.groups() {
-            self.text(
-                label,
-                SEGOE_UI_BOLD,
-                13,
-                self.t.sub,
-                [18., y + 10., 350., 25.],
-                LEFT,
-            );
+            self.group_heading(label, y);
             y += GROUP as f32;
             let mut controls = controls
                 .iter()
@@ -216,13 +207,13 @@ impl Painter<'_> {
                         };
                         self.hit(row, Action::Command(id), 4., false, true);
                         self.frame(
-                            [358., y + 10., 38., 20.],
+                            [358., y + 11., 38., 20.],
                             10.,
                             if on { accent } else { self.t.sub },
                             if on { accent } else { self.t.bg },
                         );
                         self.fill(
-                            [if on { 381. } else { 363. }, y + 15., 10., 10.],
+                            [if on { 381. } else { 363. }, y + 16., 10., 10.],
                             5.,
                             if on { knob } else { self.t.sub },
                         );
@@ -233,10 +224,10 @@ impl Painter<'_> {
                         } else {
                             v.settings.sys_left
                         };
-                        self.frame([282., y + 7., 114., 27.], 5., edge, self.t.bg);
+                        self.frame([282., y + 8., 114., 27.], 5., edge, self.t.bg);
                         for (choose_left, r, text) in [
-                            (true, [283., y + 8., 56., 25.], "Left"),
-                            (false, [339., y + 8., 56., 25.], "Right"),
+                            (true, [283., y + 9., 56., 25.], "Left"),
+                            (false, [339., y + 9., 56., 25.], "Right"),
                         ] {
                             if choose_left == left {
                                 self.fill(r, 4., self.t.card);
@@ -258,7 +249,7 @@ impl Painter<'_> {
                                 } else {
                                     BOLD
                                 },
-                                14,
+                                BODY_SIZE,
                                 if choose_left == left {
                                     accent
                                 } else {
@@ -268,10 +259,10 @@ impl Painter<'_> {
                                 CENTER,
                             );
                         }
-                        self.fill([339., y + 8., 1., 25.], 0., edge);
+                        self.fill([339., y + 9., 1., 25.], 0., edge);
                     }
                     Control::Interval(bt) => {
-                        let r = [298., y + 7., 98., 27.];
+                        let r = [298., y + 8., 98., 27.];
                         self.frame(r, 5., edge, self.t.bg);
                         self.hit(r, Action::Interval(bt), 5., false, true);
                         self.text(
@@ -281,9 +272,9 @@ impl Painter<'_> {
                                 v.settings.seconds
                             }),
                             BOLD,
-                            14,
+                            BODY_SIZE,
                             self.t.text,
-                            [305., y, 60., 41.],
+                            [305., y, 60., ROW as f32],
                             LEFT,
                         );
                         self.text(
@@ -291,7 +282,7 @@ impl Painter<'_> {
                             GLYPH,
                             11,
                             self.t.sub,
-                            [369., y, 24., 41.],
+                            [369., y, 24., ROW as f32],
                             CENTER,
                         );
                     }
@@ -301,9 +292,9 @@ impl Painter<'_> {
                         } else {
                             v.settings.offset
                         };
-                        self.frame([270., y + 7., 126., 27.], 5., edge, self.t.bg);
+                        self.frame([270., y + 8., 126., 27.], 5., edge, self.t.bg);
                         for (plus, x) in [(false, 271.), (true, 363.)] {
-                            let r = [x, y + 8., 32., 25.];
+                            let r = [x, y + 9., 32., 25.];
                             let enabled = !font || if plus { n < 30 } else { n > 8 };
                             if enabled {
                                 self.hit(
@@ -329,14 +320,14 @@ impl Painter<'_> {
                             );
                         }
                         for x in [303., 362.] {
-                            self.fill([x, y + 8., 1., 25.], 0., self.t.line);
+                            self.fill([x, y + 9., 1., 25.], 0., self.t.line);
                         }
                         self.text(
                             &format!("{n} px"),
                             BOLD,
-                            14,
+                            BODY_SIZE,
                             self.t.text,
-                            [304., y, 58., 41.],
+                            [304., y, 58., ROW as f32],
                             CENTER,
                         );
                     }
@@ -352,12 +343,19 @@ impl Painter<'_> {
                             GLYPH,
                             13,
                             self.t.sub,
-                            [365., y, 31., 41.],
+                            [365., y, 31., ROW as f32],
                             CENTER,
                         );
                     }
                 }
-                self.text(label, BOLD, 15, self.t.text, [18., y, 252., 41.], LEFT);
+                self.text(
+                    label,
+                    BOLD,
+                    BODY_SIZE,
+                    self.t.text,
+                    [18., y, 252., ROW as f32],
+                    LEFT,
+                );
                 y += ROW as f32;
                 if controls.peek().is_some() {
                     self.fill([20., y - 1., 376., 1.], 0., self.t.line);
@@ -398,7 +396,7 @@ impl Painter<'_> {
                 concat!("Taskbar Widget · v", env!("CARGO_PKG_VERSION"))
             }),
             BOLD,
-            13,
+            SECONDARY_SIZE,
             if v.toast.is_some() {
                 accent
             } else {
@@ -410,7 +408,14 @@ impl Painter<'_> {
         let quit = [312., bottom + 10., 86., 28.];
         self.frame(quit, 5., edge, self.t.bg);
         self.hit(quit, Action::Command(50), 5., false, true);
-        self.text("Quit widget", BOLD, 13, self.t.text, quit, CENTER);
+        self.text(
+            "Quit widget",
+            BOLD,
+            SECONDARY_SIZE,
+            self.t.text,
+            quit,
+            CENTER,
+        );
         if let Some(focus) = &v.focus
             && let Some(hit) = self.hits.iter().find(|h| &h.action == focus)
         {

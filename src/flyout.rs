@@ -438,7 +438,7 @@ impl View {
         let body = if self.tab == Tab::Overview {
             overview_rows(&self.rows)
                 .last()
-                .map_or(74, |(_, y, _)| y + OVERVIEW_ROW - settings_view::HEADER + 8)
+                .map_or(74, |(_, y, _)| y + ROW - settings_view::HEADER + 8)
         } else {
             self.tab.body_height(self.driver)
         };
@@ -484,6 +484,12 @@ impl View {
     }
 }
 use windows::Win32::Graphics::GdiPlus::StringAlignment;
+// All tabs use the same logical pixels before the DPI transform.
+const ROW: i32 = 43;
+const GROUP: i32 = 37;
+const BODY_SIZE: i32 = 15;
+const SECONDARY_SIZE: i32 = 14;
+
 struct Painter<'a> {
     c: &'a Canvas,
     t: &'a Theme,
@@ -547,6 +553,16 @@ impl Painter<'_> {
         self.hit(r, a, 6., false, true);
         self.text(label, GLYPH, 14, self.t.text, r, CENTER);
     }
+    fn group_heading(&self, label: &str, top: f32) {
+        self.text(
+            label,
+            SEGOE_UI_BOLD,
+            SECONDARY_SIZE,
+            self.t.sub,
+            [18., top + 10., 350., 25.],
+            LEFT,
+        );
+    }
     fn overview(&mut self, v: &View) {
         if v.rows.is_empty() {
             self.text(
@@ -561,31 +577,26 @@ impl Painter<'_> {
         for (row, y, group_start) in overview_rows(&v.rows) {
             let y = y as f32;
             if group_start {
-                self.text(
+                self.group_heading(
                     if row.system { "System" } else { "Bluetooth" },
-                    SEGOE_UI_BOLD,
-                    13,
-                    self.t.sub,
-                    [18., y - 30., 320., 24.],
-                    LEFT,
+                    y - GROUP as f32,
                 );
             }
             let tile = if row.system {
-                [16., y + 8., 37., 29.]
+                [16., y + 7., 37., 29.]
             } else {
-                [20., y + 8., 29., 29.]
+                [20., y + 7., 29., 29.]
             };
             if row.system {
-                if y + OVERVIEW_ROW as f32 - self.offset > self.top && y - self.offset < self.height
-                {
+                if y + ROW as f32 - self.offset > self.top && y - self.offset < self.height {
                     self.fill(tile, 6., self.t.card);
                 }
             } else {
                 self.hit(tile, Action::Icon(row.key.clone()), 6., true, true);
             }
-            let eye = [364., y + 6., 32., 32.];
+            let eye = [364., y + 5., 32., 32.];
             self.hit(eye, Action::Eye(row.key.clone()), 5., false, true);
-            if y + OVERVIEW_ROW as f32 - self.offset <= self.top || y - self.offset >= self.height {
+            if y + ROW as f32 - self.offset <= self.top || y - self.offset >= self.height {
                 continue;
             }
             let main = if row.hidden || !row.live {
@@ -594,20 +605,27 @@ impl Painter<'_> {
                 self.t.text
             };
             if row.system {
-                self.text(&row.icon, BOLD, 10, main, tile, CENTER);
+                self.text(&row.icon, BOLD, 11, main, tile, CENTER);
             } else {
                 self.c
-                    .icon(&row.icon, main, self.rect([25., y + 13., 19., 19.]));
+                    .icon(&row.icon, main, self.rect([25., y + 12., 19., 19.]));
             }
             let value = if row.live { &row.value } else { "—" };
             let vw = if row.system { 106. } else { 55. };
-            self.text(&row.name, BOLD, 15, main, [57., y, 300. - vw, 45.], LEFT);
+            self.text(
+                &row.name,
+                BOLD,
+                BODY_SIZE,
+                main,
+                [57., y, 300. - vw, ROW as f32],
+                LEFT,
+            );
             self.text(
                 value,
                 SEGOE_UI_BOLD,
-                15,
+                BODY_SIZE,
                 if row.warn { self.t.warn } else { main },
-                [357. - vw, y, vw, 45.],
+                [357. - vw, y, vw, ROW as f32],
                 RIGHT,
             );
             self.text(
@@ -618,22 +636,21 @@ impl Painter<'_> {
                 eye,
                 CENTER,
             );
-            self.fill([20., y + 44., 376., 1.], 0., self.t.line);
+            self.fill([20., y + ROW as f32 - 1., 376., 1.], 0., self.t.line);
         }
     }
 }
-const OVERVIEW_ROW: i32 = 45;
 fn overview_rows(rows: &[Row]) -> impl Iterator<Item = (&Row, i32, bool)> {
     let mut group = None;
     let mut y = settings_view::HEADER;
     rows.iter().map(move |row| {
         let first = group != Some(row.system);
         if first {
-            y += 34;
+            y += GROUP;
             group = Some(row.system);
         }
         let top = y;
-        y += OVERVIEW_ROW;
+        y += ROW;
         (row, top, first)
     })
 }
@@ -1082,17 +1099,34 @@ mod tests {
         data[0][0].value = "80% 71°".into();
         assert_eq!(before, positions(&rows(&data, &s)));
         assert_eq!(before.iter().filter(|(_, _, start)| *start).count(), 2);
-        assert_eq!(before[0].1, settings_view::HEADER + 34);
+        assert_eq!(before[0].1, settings_view::HEADER + GROUP);
         assert_eq!(Tab::ALL[0], Tab::Overview);
+    }
+    #[test]
+    fn overview_and_settings_share_row_spacing() {
+        let data = [crate::demo(true), crate::demo(false)];
+        let all = rows(&data, &Settings::parse(None));
+        let mut next = settings_view::HEADER;
+        for (_, y, first) in overview_rows(&all) {
+            if first {
+                next += 37;
+            }
+            assert_eq!(y, next);
+            next += 43;
+        }
+        assert_eq!(Tab::System.body_height(false), 2 * 37 + 3 * 43 + 6);
     }
     #[test]
     fn portable_settings_tabs_fit_the_reviewed_frame() {
         let body = settings_view::HEIGHT - settings_view::HEADER - settings_view::FOOTER;
-        assert!(Tab::General.body_height(false) <= body);
-        assert!(Tab::Tools.body_height(false) <= body);
+        for tab in [Tab::Bluetooth, Tab::System, Tab::General, Tab::Tools] {
+            for driver in [true, false] {
+                assert!(tab.body_height(driver) <= body, "{tab:?} overflows");
+            }
+        }
         assert_eq!(
             Tab::Tools.body_height(false) - Tab::Tools.body_height(true),
-            41
+            ROW
         );
         assert_eq!(Tab::Overview.navigate(0x25), Tab::Tools);
         assert_eq!(Settings::parse(Some("offset\t-10")).offset, -10);
@@ -1138,9 +1172,7 @@ fn row_menu(hwnd: HWND, state: &RefCell<View>, lp: LPARAM) {
                 }
                 let logical = y + v.scroll as f32 / v.dpi;
                 overview_rows(&v.rows)
-                    .find(|(_, top, _)| {
-                        logical >= *top as f32 && logical < (*top + OVERVIEW_ROW) as f32
-                    })
+                    .find(|(_, top, _)| logical >= *top as f32 && logical < (*top + ROW) as f32)
                     .map(|(r, _, _)| r)
             };
             row.map(|r| (r.key.clone(), r.system, r.hidden, r.sub.clone(), v.owner))
