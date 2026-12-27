@@ -75,11 +75,14 @@ fn verified_image(path: &Path, digest: &str, rename: bool) -> Result<File, Error
     Ok(file)
 }
 
-// Rename the open file itself. Never follow or replace an existing destination.
-fn rename_open(file: &File, destination: &Path) -> Result<(), Error> {
+// Win32 reads FileName as a terminated UTF-16 string even though
+// FileNameLength counts only the bytes before the terminator.
+fn rename_info(destination: &Path) -> Result<Vec<usize>, Error> {
     let name: Vec<u16> = destination.as_os_str().encode_wide().collect();
     let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
-    let bytes = offset + name.len() * 2;
+    let name_bytes = name.len() * size_of::<u16>();
+    // Always reserve a zero WCHAR. Word alignment may add no padding at all.
+    let bytes = offset + name_bytes + size_of::<u16>();
     let mut buffer = vec![
         0usize;
         bytes
@@ -88,13 +91,21 @@ fn rename_open(file: &File, destination: &Path) -> Result<(), Error> {
     ];
     let info = buffer.as_mut_ptr().cast::<FILE_RENAME_INFO>();
     unsafe {
-        (*info).FileNameLength = (name.len() * 2).try_into()?;
+        (*info).FileNameLength = name_bytes.try_into()?;
         let filename = buffer.as_mut_ptr().cast::<u8>().add(offset).cast::<u16>();
         std::ptr::copy_nonoverlapping(name.as_ptr(), filename, name.len());
+    }
+    Ok(buffer)
+}
+
+// Rename the open file itself. Never follow or replace an existing destination.
+fn rename_open(file: &File, destination: &Path) -> Result<(), Error> {
+    let buffer = rename_info(destination)?;
+    unsafe {
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),
             FileRenameInfo,
-            info.cast(),
+            buffer.as_ptr().cast(),
             (buffer.len() * size_of::<usize>()).try_into()?,
         )?;
     }
@@ -218,12 +229,16 @@ fn handoff(ready: &mut bool) -> Result<(), Error> {
     if unsafe { WaitForSingleObject(HANDLE(parent.as_raw_handle()), 30000) } != WAIT_OBJECT_0 {
         return Err("The previous portable widget did not exit.".into());
     }
-    rename_open(&old, &backup)?;
+    rename_open(&old, &backup)
+        .map_err(|e| format!("Could not back up the current widget before updating. {e}"))?;
     let install = rename_open(&image, &target);
     drop(image);
     if let Err(error) = install {
         rename_open(&old, &target)?;
-        return Err(error);
+        return Err(format!(
+            "Could not rename the update. The original file was restored. {error}"
+        )
+        .into());
     }
     let launch = (|| -> Result<(), Error> {
         let _lock = verified_image(&target, digest, false)?;
@@ -252,4 +267,30 @@ fn handoff(ready: &mut bool) -> Result<(), Error> {
         )?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rename_path_includes_terminator_for_every_alignment() {
+        use super::*;
+        // The original failure used a 110 UTF-16 unit backup path, for which
+        // the header and name exactly fill 30 words on x64.
+        for len in 92..=112 {
+            let prefix = r"C:\Program Files\Thử 🖥\";
+            let suffix = r"\.TaskbarWidget-update-123456.bak";
+            let fill = len - prefix.encode_utf16().count() - suffix.len();
+            let path = format!("{prefix}{}{suffix}", "x".repeat(fill));
+            let buf = rename_info(Path::new(&path)).unwrap();
+            let offset = std::mem::offset_of!(FILE_RENAME_INFO, FileName);
+            assert!(std::mem::size_of_val(buf.as_slice()) >= offset + (len + 1) * 2);
+            let info = buf.as_ptr().cast::<FILE_RENAME_INFO>();
+            unsafe {
+                assert_eq!((*info).FileNameLength as usize, len * 2);
+                let first = buf.as_ptr().cast::<u8>().add(offset).cast::<u16>();
+                let name = std::slice::from_raw_parts(first, len + 1);
+                assert!(name.iter().copied().eq(path.encode_utf16().chain([0])));
+            }
+        }
+    }
 }

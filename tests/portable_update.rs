@@ -37,19 +37,34 @@ fn main() -> Result<(), Error> {
         _ => {}
     }
     let dir = tempfile::tempdir()?;
-    let target = dir.path().join("Pin của tôi.exe");
-    fs::copy(&exe, &target)?;
+    // Vary both the backup and destination path alignment on Windows x64.
+    for padding in 0..4 {
+        let folder = dir
+            .path()
+            .join(format!("Widget test{}", "x".repeat(padding)));
+        fs::create_dir(&folder)?;
+        check_update(&exe, &folder, elevated)?;
+    }
+    println!(
+        "Portable update, restart and cleanup passed at all four alignments (elevated={elevated})"
+    );
+    Ok(())
+}
+
+fn check_update(exe: &std::path::Path, dir: &std::path::Path, elevated: bool) -> Result<(), Error> {
+    let target = dir.join("Pin của tôi.exe");
+    fs::copy(exe, &target)?;
     fs::OpenOptions::new()
         .append(true)
         .open(&target)?
         .write_all(b"old version")?;
-    let old = Command::new(&target).arg("--update").arg(&exe).status()?;
+    let old = Command::new(&target).arg("--update").arg(exe).status()?;
     assert!(old.success(), "update preparation failed: {old}");
     let deadline = Instant::now() + Duration::from_secs(15);
     let marker = target.with_extension("started");
     loop {
         if fs::read_to_string(&marker).ok().as_deref() == Some(&elevated.to_string())
-            && fs::read_dir(dir.path())?.count() == 2
+            && fs::read_dir(dir)?.count() == 2
         {
             break;
         }
@@ -62,6 +77,5 @@ fn main() -> Result<(), Error> {
         Sha256::digest(fs::read(target)?),
         Sha256::digest(fs::read(exe)?)
     );
-    println!("Portable update, restart and cleanup passed (elevated={elevated})");
     Ok(())
 }
