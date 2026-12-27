@@ -140,9 +140,9 @@ impl Painter<'_> {
     }
     pub(super) fn settings(&mut self, v: &View) {
         let (accent, edge, selected, knob, danger) = if v.light {
-            (0x005a9e, 0xc7cbd1, 0xffffff, 0xffffff, 0x9b252d)
+            (0x00518a, 0xa9b7c8, 0xd0e8ff, 0xffffff, 0x992233)
         } else {
-            (0x88c9ff, 0x525960, 0x40464d, 0x152738, 0xffadb2)
+            (0x9cd8ff, 0x606d80, 0x203e58, 0x12283c, 0xffb5ba)
         };
         let width = WIDTH as f32;
         // The native application icon is composited after the GDI+ pass.
@@ -169,8 +169,8 @@ impl Painter<'_> {
             self.hit(r, Action::Tab(tab), 5., false, !active);
             self.text(
                 tab.label(),
-                SEGOE_UI_BOLD,
-                13,
+                BOLD,
+                14,
                 if active { accent } else { self.t.text },
                 r,
                 CENTER,
@@ -187,7 +187,14 @@ impl Painter<'_> {
         }
         let mut y = self.top;
         for &(label, controls) in v.tab.groups() {
-            self.text(label, BOLD, 12, self.t.sub, [18., y + 10., 350., 25.], LEFT);
+            self.text(
+                label,
+                SEGOE_UI_BOLD,
+                13,
+                self.t.sub,
+                [18., y + 10., 350., 25.],
+                LEFT,
+            );
             y += GROUP as f32;
             let mut controls = controls
                 .iter()
@@ -254,8 +261,12 @@ impl Painter<'_> {
                             );
                             self.text(
                                 text,
-                                if choose_left == left { BOLD } else { NORMAL },
-                                13,
+                                if choose_left == left {
+                                    SEGOE_UI_BOLD
+                                } else {
+                                    BOLD
+                                },
+                                14,
                                 if choose_left == left {
                                     accent
                                 } else {
@@ -277,8 +288,8 @@ impl Painter<'_> {
                             } else {
                                 v.settings.seconds
                             }),
-                            NORMAL,
-                            13,
+                            BOLD,
+                            14,
                             self.t.text,
                             [305., y, 60., 41.],
                             LEFT,
@@ -330,8 +341,8 @@ impl Painter<'_> {
                         }
                         self.text(
                             &format!("{n} px"),
-                            NORMAL,
-                            13,
+                            BOLD,
+                            14,
                             self.t.text,
                             [304., y, 58., 41.],
                             CENTER,
@@ -359,7 +370,7 @@ impl Painter<'_> {
                 } else {
                     self.t.text
                 };
-                self.text(label, NORMAL, 14, color, [18., y, 252., 41.], LEFT);
+                self.text(label, BOLD, 15, color, [18., y, 252., 41.], LEFT);
                 y += ROW as f32;
                 if controls.peek().is_some() {
                     self.fill([20., y - 1., 376., 1.], 0., self.t.line);
@@ -399,8 +410,8 @@ impl Painter<'_> {
             } else {
                 concat!("Taskbar Widget · v", env!("CARGO_PKG_VERSION"))
             }),
-            NORMAL,
-            12,
+            BOLD,
+            13,
             if v.toast.is_some() {
                 accent
             } else {
@@ -412,7 +423,7 @@ impl Painter<'_> {
         let quit = [312., bottom + 10., 86., 28.];
         self.frame(quit, 5., edge, self.t.bg);
         self.hit(quit, Action::Command(50), 5., false, true);
-        self.text("Quit widget", NORMAL, 12, self.t.text, quit, CENTER);
+        self.text("Quit widget", BOLD, 13, self.t.text, quit, CENTER);
         if let Some(focus) = &v.focus
             && let Some(hit) = self.hits.iter().find(|h| &h.action == focus)
         {

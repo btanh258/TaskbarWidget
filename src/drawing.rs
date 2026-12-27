@@ -28,6 +28,27 @@ struct Asset {
     width: i32,
     height: i32,
 }
+impl Asset {
+    fn load(bytes: &[u8]) -> Option<Self> {
+        unsafe {
+            let stream = SHCreateMemStream(Some(bytes))?;
+            let mut image = null_mut();
+            if GdipLoadImageFromStream(&stream, &mut image).0 != 0 {
+                return None;
+            }
+            let (mut w, mut h) = (0, 0);
+            GdipGetImageWidth(image, &mut w);
+            GdipGetImageHeight(image, &mut h);
+            let asset = Self {
+                image,
+                _stream: stream,
+                width: w as _,
+                height: h as _,
+            };
+            (w > 0 && h > 0).then_some(asset)
+        }
+    }
+}
 impl Drop for Asset {
     fn drop(&mut self) {
         unsafe {
@@ -38,7 +59,7 @@ impl Drop for Asset {
 struct Resources {
     token: usize,
     fonts: HashMap<(&'static str, i32), *mut GpFont>,
-    icons: HashMap<&'static str, Asset>,
+    icons: HashMap<&'static str, Option<Asset>>,
     brush: *mut GpSolidFill,
     format: *mut GpStringFormat,
     tint: *mut GpImageAttributes,
@@ -72,35 +93,6 @@ impl Resources {
                 flags | StringFormatFlagsMeasureTrailingSpaces.0 | StringFormatFlagsNoWrap.0,
             );
             GdipSetStringFormatLineAlign(strip_format, CENTER);
-            let mut icons = HashMap::new();
-            let files: &[(&str, &[u8])] = &[
-                ("headset", include_bytes!("../icons/headset.png")),
-                ("mouse", include_bytes!("../icons/mouse.png")),
-                ("keyboard", include_bytes!("../icons/keyboard.png")),
-                ("controller", include_bytes!("../icons/controller.png")),
-                ("phone", include_bytes!("../icons/phone.png")),
-                ("speaker", include_bytes!("../icons/speaker.png")),
-            ];
-            for &(name, bytes) in files {
-                let Some(stream) = SHCreateMemStream(Some(bytes)) else {
-                    continue;
-                };
-                let mut image = null_mut();
-                if GdipLoadImageFromStream(&stream, &mut image).0 == 0 {
-                    let (mut w, mut h) = (0, 0);
-                    GdipGetImageWidth(image, &mut w);
-                    GdipGetImageHeight(image, &mut h);
-                    icons.insert(
-                        name,
-                        Asset {
-                            image,
-                            _stream: stream,
-                            width: w as _,
-                            height: h as _,
-                        },
-                    );
-                }
-            }
             Self {
                 token,
                 brush,
@@ -108,7 +100,7 @@ impl Resources {
                 tint,
                 strip_format,
                 fonts: HashMap::new(),
-                icons,
+                icons: HashMap::new(),
             }
         }
     }
@@ -215,6 +207,11 @@ impl Canvas {
             Self(g, !opaque)
         }
     }
+    pub fn grayscale_text(&self) {
+        unsafe {
+            GdipSetTextRenderingHint(self.0, TextRenderingHintAntiAliasGridFit);
+        }
+    }
     pub fn clear(&self, argb: u32) {
         unsafe {
             GdipGraphicsClear(self.0, argb);
@@ -308,10 +305,21 @@ impl Canvas {
         })
     }
     pub fn icon(&self, kind: &str, rgb: u32, [x, y, w, h]: Bounds) {
-        let drawn = RES.with_borrow(|r| unsafe {
+        let drawn = RES.with_borrow_mut(|r| unsafe {
+            let (name, bytes): (&'static str, &[u8]) = match kind {
+                "headset" => ("headset", include_bytes!("../icons/headset.png")),
+                "mouse" => ("mouse", include_bytes!("../icons/mouse.png")),
+                "keyboard" => ("keyboard", include_bytes!("../icons/keyboard.png")),
+                "controller" => ("controller", include_bytes!("../icons/controller.png")),
+                "phone" | "cellphone" => ("phone", include_bytes!("../icons/phone.png")),
+                "speaker" => ("speaker", include_bytes!("../icons/speaker.png")),
+                _ => return false,
+            };
             let Some(a) = r
                 .icons
-                .get(if kind == "cellphone" { "phone" } else { kind })
+                .entry(name)
+                .or_insert_with(|| Asset::load(bytes))
+                .as_ref()
             else {
                 return false;
             };

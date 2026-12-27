@@ -4,14 +4,31 @@ Bản mặc định viết bằng Rust cho Windows 10/11 x64. Widget hiển th�
 
 ## Xem trước giao diện
 
-<p>
-  <img src="docs/screenshots/overview.png" width="48%" alt="Thẻ Overview hiển thị mức pin của năm thiết bị Bluetooth và nút ẩn hoặc hiện từng thiết bị">
-  <img src="docs/screenshots/system.png" width="48%" alt="Thẻ System cho phép bật chỉ số hệ thống, chọn vị trí trên taskbar và chu kỳ cập nhật">
-</p>
+Taskbar Widget tự chuyển giữa giao diện sáng và tối theo chế độ màu hệ thống của Windows.
 
-**Overview** hiển thị mức pin từng thiết bị. Bấm biểu tượng con mắt để ẩn hoặc hiện thiết bị trên taskbar. Trong **System** và **Bluetooth**, chọn **Left** hoặc **Right** để đặt từng nhóm ở bên trái hoặc bên phải thanh tác vụ. Bạn có thể đặt chu kỳ cập nhật riêng cho mỗi nhóm.
+| Giao diện sáng | Giao diện tối |
+|:---:|:---:|
+| ![Dải chỉ số trên taskbar · sáng](docs/screenshots/strip-light.png) | ![Dải chỉ số trên taskbar · tối](docs/screenshots/strip-dark.png) |
+| ![Overview hiển thị mức pin của các thiết bị Bluetooth · sáng](docs/screenshots/overview-light.png) | ![Overview hiển thị mức pin của các thiết bị Bluetooth · tối](docs/screenshots/overview.png) |
 
-*Ảnh chụp ở chế độ demo với dữ liệu mẫu.*
+Trong **Overview**, bấm biểu tượng con mắt để ẩn hoặc hiện từng mục trên taskbar. Cuộn xuống để xem CPU, GPU, RAM và các chỉ số khác.
+
+<details>
+<summary>Xem chỉ số hệ thống và bốn thẻ cài đặt ở cả hai chế độ màu</summary>
+
+| Giao diện sáng | Giao diện tối |
+|:---:|:---:|
+| ![Overview hiển thị các chỉ số hệ thống · sáng](docs/screenshots/readings-light.png) | ![Overview hiển thị các chỉ số hệ thống · tối](docs/screenshots/readings-dark.png) |
+| ![System · Chọn vị trí và chu kỳ cập nhật chỉ số · sáng](docs/screenshots/system-light.png) | ![System · Chọn vị trí và chu kỳ cập nhật chỉ số · tối](docs/screenshots/system.png) |
+| ![Bluetooth · Tùy chỉnh cách hiển thị pin · sáng](docs/screenshots/bluetooth-light.png) | ![Bluetooth · Tùy chỉnh cách hiển thị pin · tối](docs/screenshots/bluetooth-dark.png) |
+| ![General · Cỡ chữ và khởi động cùng Windows · sáng](docs/screenshots/general-light.png) | ![General · Cỡ chữ và khởi động cùng Windows · tối](docs/screenshots/general-dark.png) |
+| ![Tools · Cập nhật và hỗ trợ · sáng](docs/screenshots/tools-light.png) | ![Tools · Cập nhật và hỗ trợ · tối](docs/screenshots/tools-dark.png) |
+
+</details>
+
+Trong **System** và **Bluetooth**, chọn **Left** hoặc **Right** để đặt từng nhóm ở bên trái hoặc bên phải thanh tác vụ. Bạn có thể đặt chu kỳ cập nhật riêng cho mỗi nhóm.
+
+*Các ảnh dùng dữ liệu mẫu. Dải taskbar được minh họa với cỡ chữ 12 px.*
 
 ## Tải và chạy
 

@@ -110,7 +110,7 @@ impl Paint {
                         seg.label = c.measure(&r.label, BOLD, self.size);
                     }
                     if old.is_none_or(|o| o.value != r.value) {
-                        seg.value = c.measure(&r.value, NORMAL, self.size);
+                        seg.value = c.measure(&r.value, BOLD, self.size);
                     }
                     if old.is_none_or(|o| o.charging != r.charging) {
                         seg.bolt = if r.charging {
@@ -228,7 +228,7 @@ impl Paint {
                         }
                         c.text(
                             &r.value,
-                            NORMAL,
+                            BOLD,
                             self.size,
                             color,
                             [x + m.label + m.bolt, 0., m.value + 1., h],

@@ -306,11 +306,11 @@ impl Theme {
     fn new(light: bool) -> Self {
         let [bg, card, hover, text, sub, line, warn] = if light {
             [
-                0xfafafb, 0xf0f1f3, 0xe8edf1, 0x1d2024, 0x565d65, 0xe0e2e5, 0xb45309,
+                0xfafcfe, 0xecf0f5, 0xe0eaf5, 0x141c29, 0x45556b, 0xd4dce6, 0x994300,
             ]
         } else {
             [
-                0x292c30, 0x222528, 0x383d43, 0xf4f5f6, 0xbbc2cb, 0x3b4045, 0xf59e0b,
+                0x191c21, 0x242932, 0x323b48, 0xf6f8fc, 0xc4cfdf, 0x343b46, 0xffc36a,
             ]
         };
         Self {
@@ -461,6 +461,7 @@ impl View {
     }
     fn paint(&mut self, c: &Canvas) {
         let th = Theme::new(self.light);
+        c.grayscale_text();
         c.clear(0xff000000 | th.bg);
         let mut hits = std::mem::take(&mut self.hits);
         hits.clear();
@@ -550,8 +551,8 @@ impl Painter<'_> {
         if v.rows.is_empty() {
             self.text(
                 "No readings available yet.",
-                NORMAL,
-                13,
+                BOLD,
+                14,
                 self.t.sub,
                 [16., self.top + 8., 384., 60.],
                 CENTER,
@@ -562,14 +563,18 @@ impl Painter<'_> {
             if group_start {
                 self.text(
                     if row.system { "System" } else { "Bluetooth" },
-                    BOLD,
-                    12,
+                    SEGOE_UI_BOLD,
+                    13,
                     self.t.sub,
                     [18., y - 30., 320., 24.],
                     LEFT,
                 );
             }
-            let tile = [20., y + 8., 29., 29.];
+            let tile = if row.system {
+                [16., y + 8., 37., 29.]
+            } else {
+                [20., y + 8., 29., 29.]
+            };
             if row.system {
                 if y + OVERVIEW_ROW as f32 - self.offset > self.top && y - self.offset < self.height
                 {
@@ -596,11 +601,11 @@ impl Painter<'_> {
             }
             let value = if row.live { &row.value } else { "—" };
             let vw = if row.system { 106. } else { 55. };
-            self.text(&row.name, NORMAL, 14, main, [57., y, 300. - vw, 45.], LEFT);
+            self.text(&row.name, BOLD, 15, main, [57., y, 300. - vw, 45.], LEFT);
             self.text(
                 value,
-                BOLD,
-                14,
+                SEGOE_UI_BOLD,
+                15,
                 if row.warn { self.t.warn } else { main },
                 [357. - vw, y, vw, 45.],
                 RIGHT,
