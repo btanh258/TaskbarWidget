@@ -1,13 +1,10 @@
 use sha2::{Digest, Sha256};
 use std::{
     ffi::OsString,
-    fs,
-    io::{self, BufRead, Write},
+    fs, io,
     os::windows::{ffi::OsStringExt, process::CommandExt},
     path::{Path, PathBuf},
-    process::{Command, Stdio},
-    thread,
-    time::Duration,
+    process::Command,
 };
 use windows::{
     Win32::{
@@ -39,7 +36,7 @@ pub fn known(folder: &windows::core::GUID) -> Result<PathBuf, Error> {
         Ok(path)
     }
 }
-fn user_sid() -> Result<String, Error> {
+pub(crate) fn user_sid() -> Result<String, Error> {
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token)?;
@@ -63,11 +60,19 @@ fn user_sid() -> Result<String, Error> {
         Ok(id?)
     }
 }
-fn elevated_run(exe: &Path, args: &str) -> Result<u32, Error> {
+fn start_elevated(
+    exe: &Path,
+    args: &str,
+    show: SHOW_WINDOW_CMD,
+) -> Result<HANDLE, windows::core::Error> {
     unsafe {
         let file = HSTRING::from(exe.as_os_str());
         let params = HSTRING::from(args);
-        let directory = HSTRING::from(system_dir()?.as_os_str());
+        let directory = HSTRING::from(
+            system_dir()
+                .map_err(|_| windows::core::Error::from_thread())?
+                .as_os_str(),
+        );
         let mut info = SHELLEXECUTEINFOW {
             cbSize: size_of::<SHELLEXECUTEINFOW>() as _,
             fMask: SEE_MASK_NOCLOSEPROCESS,
@@ -75,14 +80,40 @@ fn elevated_run(exe: &Path, args: &str) -> Result<u32, Error> {
             lpFile: PCWSTR(file.as_ptr()),
             lpParameters: PCWSTR(params.as_ptr()),
             lpDirectory: PCWSTR(directory.as_ptr()),
-            nShow: SW_HIDE.0,
+            nShow: show.0,
             ..Default::default()
         };
         ShellExecuteExW(&mut info)?;
-        let wait = WaitForSingleObject(info.hProcess, INFINITE);
+        Ok(info.hProcess)
+    }
+}
+pub fn launch_admin(welcome: bool) -> Result<(), Error> {
+    let args = if welcome {
+        "--portable --elevated --welcome"
+    } else {
+        "--portable --elevated"
+    };
+    // Do not pass arbitrary command-line switches or file names across UAC.
+    match start_elevated(&std::env::current_exe()?, args, SW_SHOWNORMAL) {
+        Ok(handle) => {
+            if !handle.is_invalid() {
+                unsafe {
+                    let _ = CloseHandle(handle);
+                }
+            }
+            Ok(())
+        }
+        Err(e) if e.code() == ERROR_CANCELLED.to_hresult() => Ok(()),
+        Err(e) => Err(e.into()),
+    }
+}
+fn elevated_run(exe: &Path, args: &str) -> Result<u32, Error> {
+    unsafe {
+        let process = start_elevated(exe, args, SW_HIDE)?;
+        let wait = WaitForSingleObject(process, INFINITE);
         let mut code = 1;
-        let rc = GetExitCodeProcess(info.hProcess, &mut code);
-        let _ = CloseHandle(info.hProcess);
+        let rc = GetExitCodeProcess(process, &mut code);
+        let _ = CloseHandle(process);
         rc?;
         if wait != WAIT_OBJECT_0 {
             return Err("Helper process failed".into());
@@ -95,62 +126,6 @@ pub fn protected() -> Result<PathBuf, Error> {
         .join("TaskbarWidget")
         .join(user_sid()?)
         .join("TaskbarWidget.exe"))
-}
-pub fn task(op: &str) -> Result<(), Error> {
-    if op == "on"
-        && ![crate::install::installed()?, protected()?].contains(&std::env::current_exe()?)
-    {
-        return Err("Install Taskbar Widget before enabling administrator startup.".into());
-    }
-    let sid = user_sid()?;
-    if elevated() {
-        return configure(op, &sid);
-    }
-    if elevated_run(
-        &std::env::current_exe()?,
-        &format!("/configure-startup {op} {sid}"),
-    )? != 0
-    {
-        return Err("Windows could not change administrator startup.".into());
-    }
-    Ok(())
-}
-fn admin_shell(script: &str, sid: &str) -> Result<Command, Error> {
-    let sys = system_dir()?;
-    let ps = sys.join("WindowsPowerShell/v1.0");
-    let mut cmd = Command::new(ps.join("powershell.exe"));
-    cmd.args([
-        "-NoLogo",
-        "-NoProfile",
-        "-NonInteractive",
-        "-Command",
-        script,
-    ])
-    .env("PSModulePath", ps.join("Modules"))
-    .env("TASKBAR_EXPECT_SID", sid)
-    .current_dir(sys)
-    .creation_flags(CREATE_NO_WINDOW.0);
-    Ok(cmd)
-}
-pub fn configure(op: &str, sid: &str) -> Result<(), Error> {
-    if !matches!(op, "on" | "off" | "cleanup") || sid != user_sid()? || !elevated() {
-        return Err("Administrator permission for the same Windows user is required.".into());
-    }
-    let result = admin_shell(
-        concat!(
-            include_str!("admin-paths.ps1"),
-            "\n",
-            include_str!("admin-startup.ps1")
-        ),
-        sid,
-    )?
-    .env("TASKBAR_OPERATION", op)
-    .env("TASKBAR_SOURCE", std::env::current_exe()?)
-    .output()?;
-    if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stderr).into_owned().into());
-    }
-    Ok(())
 }
 fn curl(url: &str, dest: Option<&Path>) -> Result<Vec<u8>, Error> {
     let sys = system_dir()?;
@@ -211,35 +186,7 @@ pub fn install_driver() -> Result<(), Error> {
 pub enum Update {
     Current,
     Declined,
-    Restart,
     RestartByHelper,
-}
-
-fn stage_admin_update(bytes: &[u8], digest: &str) -> Result<(), Error> {
-    let mut child = admin_shell(
-        concat!(
-            include_str!("admin-paths.ps1"),
-            "\n",
-            include_str!("admin-update.ps1")
-        ),
-        &user_sid()?,
-    )?
-    .env("TASKBAR_UPDATE_PARENT", std::process::id().to_string())
-    .env("TASKBAR_UPDATE_SHA256", digest)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .stderr(Stdio::piped())
-    .spawn()?;
-    let write = child.stdin.take().unwrap().write_all(bytes);
-    let mut line = String::new();
-    io::BufReader::new(child.stdout.take().unwrap()).read_line(&mut line)?;
-    if line.trim_end() != "READY" {
-        let output = child.wait_with_output()?;
-        let message = String::from_utf8_lossy(&output.stderr);
-        return Err(format!("Windows could not stage the update. {}", message.trim()).into());
-    }
-    write?;
-    Ok(())
 }
 
 fn verify_release(bytes: &[u8], digest: &str) -> Result<(), Error> {
@@ -282,11 +229,15 @@ pub fn update() -> Result<Update, Error> {
         .as_str()
         .and_then(|s| s.strip_prefix("sha256:"))
         .ok_or("Release SHA-256 missing")?;
-    let admin = elevated();
-    if !ask(&format!("Install Taskbar Widget {tag} and restart?")) {
+    if !elevated() {
+        return Err("Run the portable widget as administrator to update.".into());
+    }
+    if !ask(&format!(
+        "Replace this executable with Taskbar Widget {tag} and restart?"
+    )) {
         return Ok(Update::Declined);
     }
-    let result = apply_update(url, digest, admin);
+    let result = apply_update(url, digest);
     if let Err(e) = &result {
         notice(&format!("Taskbar Widget could not update.\n\n{e}"));
         return Ok(Update::Declined);
@@ -294,22 +245,11 @@ pub fn update() -> Result<Update, Error> {
     result
 }
 
-fn apply_update(url: &str, digest: &str, admin: bool) -> Result<Update, Error> {
+fn apply_update(url: &str, digest: &str) -> Result<Update, Error> {
     let bytes = curl(url, None)?;
     verify_release(&bytes, digest)?;
-    if admin {
-        if std::env::current_exe()? == protected()? {
-            stage_admin_update(&bytes, digest)?;
-        } else {
-            crate::portable_update::stage(&bytes, digest)?;
-        }
-        return Ok(Update::RestartByHelper);
-    }
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("TaskbarWidget.exe");
-    fs::write(&path, bytes)?;
-    self_replace::self_replace(&path)?;
-    Ok(Update::Restart)
+    crate::portable_update::stage(&bytes, digest)?;
+    Ok(Update::RestartByHelper)
 }
 pub fn notice(text: &str) {
     unsafe {
@@ -343,38 +283,4 @@ pub fn ask(text: &str) -> bool {
             MB_YESNO | MB_ICONQUESTION,
         ) == IDYES
     }
-}
-pub fn take_over_old() -> Result<(), Error> {
-    // The managed version listens for this named event. Signal it only during
-    // an installation / migration explicitly selected in the install dialog.
-    if let Ok(h) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, w!("TaskbarWidget.Exit")) } {
-        unsafe {
-            let _ = SetEvent(h);
-            let _ = CloseHandle(h);
-        }
-    }
-    if let Ok(h) = unsafe { FindWindowW(w!("TaskbarWidget.Rust.Controller"), None) } {
-        unsafe {
-            let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
-        }
-    }
-    for _ in 0..50 {
-        if unsafe { FindWindowW(w!("TaskbarWidget.Rust.Controller"), None) }.is_err()
-            && unsafe {
-                OpenMutexW(
-                    SYNCHRONIZATION_ACCESS_RIGHTS(0x100000),
-                    false,
-                    w!("TaskbarWidget.Single"),
-                )
-            }
-            .map(|h| unsafe {
-                let _ = CloseHandle(h);
-            })
-            .is_err()
-        {
-            return Ok(());
-        }
-        thread::sleep(Duration::from_millis(100));
-    }
-    Err("The running widget is still using the installed executable.".into())
 }

@@ -26,7 +26,7 @@ use windows::{
         },
         UI::{Shell::*, WindowsAndMessaging::*},
     },
-    core::{HSTRING, PCWSTR, Result, w},
+    core::{PCWSTR, Result, w},
 };
 const OWNER: PCWSTR = w!("TaskbarWidget.Rust.Controller");
 const BAR: PCWSTR = w!("TaskbarWidget.Rust.Strip");
@@ -868,7 +868,9 @@ impl App {
         }
     }
     fn preferences_changed(&mut self) {
-        if let Err(e) = self.settings.save() {
+        if !self.demo
+            && let Err(e) = self.settings.save()
+        {
             crate::maintenance::notice(&e.to_string());
         }
         self.configure_workers(false);
@@ -914,44 +916,17 @@ impl App {
                 42 => s.font = (s.font - 1).max(8),
                 43 => s.offset = s.offset.saturating_add(10),
                 44 => s.offset = s.offset.saturating_sub(10),
-                49 if s.admin => {
-                    if let Err(e) = crate::maintenance::task("off") {
-                        crate::maintenance::notice(&e.to_string());
-                        return;
-                    }
-                    s.admin = false;
+                49 | 53 | 54 if self.demo => {
+                    self.panel.toast("Unavailable in demo mode");
+                    return;
                 }
                 49 => {
-                    if let Err(e) = crate::install::startup(!crate::install::startup_enabled()) {
-                        MessageBoxW(
-                            Some(self.panel.window),
-                            &HSTRING::from(e.to_string()),
-                            w!("Taskbar Widget"),
-                            MB_ICONERROR,
-                        );
+                    if let Err(e) = crate::startup::toggle() {
+                        crate::maintenance::notice(&e.to_string());
                     }
                     self.panel.refresh_options();
                     self.panel.redraw();
                     return;
-                }
-                51 => {
-                    let on = !s.admin;
-                    let result =
-                        crate::maintenance::task(if on { "on" } else { "off" }).and_then(|_| {
-                            if on && crate::install::startup_enabled() {
-                                crate::install::startup(false)?;
-                            }
-                            if !on {
-                                crate::install::startup(true)?;
-                            }
-                            Ok(())
-                        });
-                    if let Err(e) = result {
-                        crate::maintenance::notice(&e.to_string());
-                        return;
-                    }
-                    s.admin = on;
-                    self.panel.refresh_options();
                 }
                 52 => s.auto_update = !s.auto_update,
                 53 => {
@@ -999,17 +974,6 @@ impl App {
                         None,
                         SW_SHOWNORMAL,
                     );
-                    return;
-                }
-                57 => {
-                    if crate::maintenance::ask(
-                        "Remove Taskbar Widget, its startup entry, shortcut and saved settings?",
-                    ) {
-                        match crate::install::uninstall(s.admin) {
-                            Ok(()) => PostQuitMessage(0),
-                            Err(e) => crate::maintenance::notice(&e.to_string()),
-                        }
-                    }
                     return;
                 }
                 50 => {
@@ -1103,7 +1067,6 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
         if !demo {
             SetTimer(Some(owner), 4, 10_000, None);
         }
-        let mut restart = false;
         let mut msg = MSG::default();
         loop {
             let status = GetMessageW(&mut msg, None, 0, 0).0;
@@ -1181,8 +1144,7 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
                         if let Some(note) = note {
                             app.panel.toast(&note);
                         }
-                        if matches!(apply, Update::Restart | Update::RestartByHelper) {
-                            restart = matches!(apply, Update::Restart);
+                        if matches!(apply, Update::RestartByHelper) {
                             break;
                         }
                     }
@@ -1245,9 +1207,6 @@ pub fn run(demo: bool, welcome: bool, open_settings: bool) -> Result<()> {
         drop(app);
         let _ = DestroyWindow(owner);
         let _ = CloseHandle(mutex);
-        if restart && let Ok(exe) = std::env::current_exe() {
-            let _ = std::process::Command::new(exe).arg("--portable").spawn();
-        }
         Ok(())
     }
 }

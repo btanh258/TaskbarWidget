@@ -21,7 +21,6 @@ pub struct Settings {
     pub offset: i32,
     pub percent: bool,
     pub auto_update: bool,
-    pub admin: bool,
     pub hidden: BTreeSet<String>,
     pub names: HashMap<String, String>,
     pub kinds: HashMap<String, String>,
@@ -48,7 +47,6 @@ impl Settings {
             offset: 0,
             percent: true,
             auto_update: true,
-            admin: false,
             hidden: BTreeSet::new(),
             names: HashMap::new(),
             kinds: HashMap::new(),
@@ -71,7 +69,7 @@ impl Settings {
                 "btleft" => s.bt_left = on,
                 "percent" => s.percent = on,
                 "update" => s.auto_update = on,
-                "admin" => s.admin = on,
+                "admin" => {} // Obsolete per-install startup flag.
                 "sysinterval" => s.seconds = v.parse::<u64>().unwrap_or(2).clamp(1, 60),
                 "interval" => {
                     s.battery_seconds = v.parse::<u64>().unwrap_or(60).clamp(10, i32::MAX as u64)
@@ -103,7 +101,6 @@ impl Settings {
             ("sysleft", self.sys_left),
             ("btleft", self.bt_left),
             ("percent", self.percent),
-            ("admin", self.admin),
             ("update", self.auto_update),
         ] {
             lines.push(format!("{key}\t{}", on as u8));
@@ -155,6 +152,6 @@ mod tests {
         assert!(!s.system && !s.sys_left && s.seconds == 1);
         assert_eq!(s.names["x"], "Mouse");
         assert_eq!(s.hidden.len(), 1);
-        assert!(s.admin);
+        assert!(s.lines.is_empty());
     }
 }

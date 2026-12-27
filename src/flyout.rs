@@ -822,8 +822,10 @@ impl Panel {
         }
     }
     pub fn refresh_options(&self) {
+        let demo = self.state.borrow().demo;
+        let startup = !demo && crate::startup::enabled();
         let mut v = self.state.borrow_mut();
-        v.startup = crate::install::startup_enabled();
+        v.startup = startup;
         v.driver = crate::sensors::driver_present();
     }
     pub fn update(&self, data: &[Vec<Reading>; 2], s: &Settings, light: bool) {
@@ -1084,10 +1086,10 @@ mod tests {
         assert_eq!(Tab::ALL[0], Tab::Overview);
     }
     #[test]
-    fn settings_tabs_fit_the_reviewed_frame_and_scroll_long_tool_lists() {
+    fn portable_settings_tabs_fit_the_reviewed_frame() {
         let body = settings_view::HEIGHT - settings_view::HEADER - settings_view::FOOTER;
         assert!(Tab::General.body_height(false) <= body);
-        assert!(Tab::Tools.body_height(false) > body);
+        assert!(Tab::Tools.body_height(false) <= body);
         assert_eq!(
             Tab::Tools.body_height(false) - Tab::Tools.body_height(true),
             41

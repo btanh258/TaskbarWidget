@@ -68,13 +68,7 @@ impl Tab {
             ],
             Self::General => &[
                 ("Appearance", &[Step(true), Step(false)]),
-                (
-                    "Startup",
-                    &[
-                        Switch("Start with Windows", 49),
-                        Switch("Run as administrator", 51),
-                    ],
-                ),
+                ("Startup", &[Switch("Start with Windows", 49)]),
             ],
             Self::Tools => &[
                 (
@@ -90,7 +84,6 @@ impl Tab {
                         Tool("Copy diagnostics", 55),
                         Tool("Help", 56),
                         Tool("Install PawnIO driver", 54),
-                        Tool("Uninstall widget", 57),
                     ],
                 ),
             ],
@@ -139,10 +132,10 @@ impl Painter<'_> {
         );
     }
     pub(super) fn settings(&mut self, v: &View) {
-        let (accent, edge, selected, knob, danger) = if v.light {
-            (0x00518a, 0xa9b7c8, 0xd0e8ff, 0xffffff, 0x992233)
+        let (accent, edge, selected, knob) = if v.light {
+            (0x00518a, 0xa9b7c8, 0xd0e8ff, 0xffffff)
         } else {
-            (0x9cd8ff, 0x606d80, 0x203e58, 0x12283c, 0xffb5ba)
+            (0x9cd8ff, 0x606d80, 0x203e58, 0x12283c)
         };
         let width = WIDTH as f32;
         // The native application icon is composited after the GDI+ pass.
@@ -169,7 +162,7 @@ impl Painter<'_> {
             self.hit(r, Action::Tab(tab), 5., false, !active);
             self.text(
                 tab.label(),
-                BOLD,
+                SEGOE_UI_BOLD,
                 14,
                 if active { accent } else { self.t.text },
                 r,
@@ -217,8 +210,7 @@ impl Painter<'_> {
                             1 => v.settings.system,
                             2 => v.settings.devices,
                             5 => v.settings.percent,
-                            49 => v.startup || v.settings.admin,
-                            51 => v.settings.admin,
+                            49 => v.startup,
                             52 => v.settings.auto_update,
                             _ => false,
                         };
@@ -365,12 +357,7 @@ impl Painter<'_> {
                         );
                     }
                 }
-                let color = if matches!(control, Control::Tool(_, 57)) {
-                    danger
-                } else {
-                    self.t.text
-                };
-                self.text(label, BOLD, 15, color, [18., y, 252., 41.], LEFT);
+                self.text(label, BOLD, 15, self.t.text, [18., y, 252., 41.], LEFT);
                 y += ROW as f32;
                 if controls.peek().is_some() {
                     self.fill([20., y - 1., 376., 1.], 0., self.t.line);

@@ -6,13 +6,13 @@ mod drawing;
 mod flyout;
 mod gpu;
 mod hid;
-mod install;
 mod layout;
 mod maintenance;
 mod monitor;
 mod portable_update;
 mod sensors;
 mod settings;
+mod startup;
 mod ui;
 mod usb;
 mod worker;
@@ -154,36 +154,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
         let path = args.get(i + 1).ok_or("--dump requires an output path")?;
         return Ok(dump(Path::new(path), has("--demo"))?);
     }
-    if has("/configure-startup") {
-        if args.len() != 3 {
-            return Err("Missing startup mode or user SID.".into());
-        }
-        return maintenance::configure(
-            args[1].to_str().unwrap_or(""),
-            args[2].to_str().unwrap_or(""),
-        );
-    }
     if has("/install-pawnio") {
         return maintenance::install_driver();
     }
-    let admin = has("--admin-logon")
-        && std::env::current_exe()? == maintenance::protected()?
-        && maintenance::elevated();
-    if admin {
-        maintenance::take_over_old()?;
-    }
-    if !admin && !has("--portable") && !has("--demo") && !install::offer()? {
-        return Ok(());
-    }
-    if has("--enable-startup") && std::env::current_exe()? == install::installed()? {
-        if settings::Settings::load().admin {
-            maintenance::task("on")?;
-            if install::startup_enabled() {
-                install::startup(false)?
-            }
-        } else {
-            install::startup(true)?;
+    // Keep diagnostics and the UI preview usable without UAC. A real
+    // launch always runs this exact executable, including older shortcuts.
+    if !has("--demo") && !maintenance::elevated() {
+        if has("--elevated") {
+            return Err("Windows did not grant administrator permission.".into());
         }
+        return maintenance::launch_admin(has("--welcome"));
     }
     ui::run(
         has("--demo"),

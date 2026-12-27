@@ -32,11 +32,16 @@ Trong **System** và **Bluetooth**, chọn **Left** hoặc **Right** để đặ
 
 ## Tải và chạy
 
-Tải `TaskbarWidget.exe` từ [GitHub Releases](https://github.com/btanh258/TaskbarWidget/releases/latest), hoặc biên dịch để tạo `dist\TaskbarWidget.exe`. Chạy file này để chọn cài cho tài khoản Windows hiện tại hoặc chạy trực tiếp. Bản Rust đọc cấu hình hiện có trong `%APPDATA%\TaskbarWidget\settings.txt`. Nhấp chuột phải vào cụm số liệu trên taskbar để mở bảng thiết bị. Bấm biểu tượng thiết bị để đổi hình hoặc bấm nút mắt để ẩn, hiện từng mục trên taskbar. Bảng mở ngay ở thẻ **Overview**. Nhấp chuột phải vào một dòng để ẩn hoặc hiện mục đó trên taskbar, hoặc đổi biểu tượng của thiết bị. Bốn thẻ cài đặt nằm cạnh **Overview**. Trong thẻ **Bluetooth** và **System**, bạn có thể chọn vị trí trên taskbar và chu kỳ cập nhật cho từng nhóm. **General** chứa cỡ chữ, độ lệch vị trí và tùy chọn khởi động cùng Windows. **Tools** chứa các lệnh cập nhật, sao chép thông tin chẩn đoán và trợ giúp.
+Từ phiên bản 1.3.1, chỉ cần một file `TaskbarWidget.exe`. Tải từ [GitHub Releases](https://github.com/btanh258/TaskbarWidget/releases) hoặc biên dịch từ mã nguồn. Đặt file trong thư mục riêng mà bạn tin cậy và có thể ghi, sau đó mở file và chấp thuận yêu cầu quyền quản trị của Windows. Nếu hủy, widget sẽ thoát. Ứng dụng chạy tại chỗ và không tự tạo bản sao trong Program Files hay LocalAppData.
+
+- **Khởi động cùng Windows** — Bật **General → Start with Windows** để đăng ký đường dẫn hiện tại. Windows có thể hiện UAC mỗi lần đăng nhập. Sau khi đổi tên hoặc di chuyển file, mở lại và bật tùy chọn ở vị trí mới.
+- **Chuyển từ bản cài cũ** — Thoát widget cũ trước khi chạy bản portable. Khi bạn bật khởi động cùng Windows trong bản mới, ứng dụng thay đường dẫn khởi động cũ và vô hiệu hóa tác vụ quản trị cũ nếu nhận diện được đúng tác vụ của widget. Các file đã cài trước đó vẫn được giữ nguyên.
+- **Cập nhật** — Chọn **Tools → Check for updates**. Sau khi bạn đồng ý, widget tải bản mới, kiểm tra SHA-256, thoát, thay file tại đúng đường dẫn cũ rồi mở lại. Widget dọn file tạm và bản sao lưu sau khi cập nhật thành công.
+- **Cấu hình** — Widget tiếp tục dùng `%APPDATA%\TaskbarWidget\settings.txt`. Nếu nhập thông tin của tài khoản quản trị khác khi Windows yêu cầu, cấu hình và tùy chọn khởi động sẽ thuộc tài khoản đó.
 
 ```powershell
-.\dist\TaskbarWidget.exe --portable
-.\dist\TaskbarWidget.exe --portable --demo --welcome
+.\dist\TaskbarWidget.exe
+.\dist\TaskbarWidget.exe --demo --welcome
 .\dist\TaskbarWidget.exe --dump "$env:TEMP\TaskbarWidget.txt"
 ```
 
@@ -58,7 +63,7 @@ Hai luồng đọc thiết bị và hệ thống chờ theo chu kỳ riêng. V�
 
 Widget đo lại vị trí nút taskbar khi Explorer báo thay đổi bố cục. Nếu nhận được thông báo từ Explorer và kích thước taskbar cùng vùng khay hệ thống vẫn ổn định, widget kiểm tra nhanh mỗi 10 giây và quét đầy đủ sau khoảng 30 giây. Dải taskbar dùng lại kích thước chữ đã đo cho các mục không thay đổi. Bảng điều khiển dùng lại bộ đệm khi cuộn và giải phóng bộ đệm khi đóng. Bộ hẹn giờ nhấp nháy chỉ chạy khi có thiết bị đang hiển thị dưới 10% pin và đang xả.
 
-Tiến trình hiển thị và đọc cảm biến chạy native. Tùy chọn khởi động với quyền quản trị dùng Windows PowerShell và Task Scheduler khi thay đổi cài đặt. Gỡ bản đã cài từ **Tools → Uninstall widget**.
+Để gỡ bản portable, tắt **General → Start with Windows**, chọn **Quit widget** rồi xóa file `TaskbarWidget.exe`. Bạn có thể giữ lại cấu hình để dùng lần sau.
 
 Trên máy Windows có Radeon 780M và hai thiết bị Bluetooth, hai bản chạy song song với bảng đóng, cùng chu kỳ 2 giây / 60 giây và tắt kiểm tra cập nhật. Sau 10 giây khởi động, lấy 12 mẫu bộ nhớ cách nhau 5 giây và đo chênh lệch CPU time của từng tiến trình. Bản C# đối chiếu dùng tên mutex/event và thư mục cấu hình riêng để chạy cùng phiên Windows.
 
