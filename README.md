@@ -61,9 +61,9 @@ Cần Rust stable với target `x86_64-pc-windows-msvc`, Visual Studio Build Too
 
 ## Hiệu năng chạy nền
 
-Hai luồng đọc thiết bị và hệ thống chờ theo chu kỳ riêng. Với cấu hình mặc định, widget đọc chỉ số hệ thống mỗi 2 giây và pin mỗi 60 giây. Khi bảng đóng, widget dừng quét nhóm bị tắt và bỏ qua các bộ đếm không cần hiển thị. Các bộ đếm Windows dùng chung một truy vấn PDH trong mỗi lần lấy mẫu. Khi nhận được thông báo khóa phiên Windows, widget tạm dừng lấy mẫu hệ thống, quét thiết bị và đo bố cục taskbar. Các tác vụ này tiếp tục khi mở khóa.
+Hai luồng đọc thiết bị và hệ thống chờ theo chu kỳ riêng. Với cấu hình mặc định, widget đọc chỉ số hệ thống mỗi 2 giây và pin mỗi 60 giây. Khi bảng đóng, widget dừng quét nhóm bị tắt và bỏ qua các bộ đếm không cần hiển thị. Widget đọc tải CPU qua GetSystemTimes, lưu lượng mạng qua GetIfTable2, tải GPU và VRAM qua PerfLib V2. Nếu cảm biến CPU không trả nhiệt độ, widget thử đọc vùng nhiệt của Windows. Chỉ số hoạt động ổ đĩa và các chỉ số cần dự phòng dùng chung một truy vấn PDH. Widget đóng truy vấn khi không còn cần đến. Khi nhận được thông báo khóa phiên Windows, widget tạm dừng lấy mẫu hệ thống, quét thiết bị và đo bố cục taskbar. Các tác vụ này tiếp tục khi mở khóa.
 
-Widget đo lại vị trí nút taskbar khi Explorer báo thay đổi bố cục. Nếu nhận được thông báo từ Explorer và kích thước taskbar cùng vùng khay hệ thống vẫn ổn định, widget kiểm tra nhanh mỗi 10 giây và quét đầy đủ sau khoảng 30 giây. Dải taskbar dùng lại kích thước chữ đã đo cho các mục không thay đổi. Bảng điều khiển dùng lại bộ đệm khi cuộn và giải phóng bộ đệm khi đóng. Bộ hẹn giờ nhấp nháy chỉ chạy khi có thiết bị đang hiển thị dưới 10% pin và đang xả.
+Widget đo lại vị trí nút taskbar khi Explorer báo thay đổi bố cục. Nếu nhận được thông báo từ Explorer và kích thước taskbar cùng vùng khay hệ thống vẫn ổn định, widget kiểm tra nhanh mỗi 10 giây và quét đầy đủ sau khoảng 30 giây. Dải taskbar dùng lại kích thước chữ đã đo cho các mục không thay đổi. Bảng điều khiển dùng lại bộ đệm khi cuộn và giải phóng bộ đệm khi đóng. Khi thiết bị đang xả, biểu tượng và phần trăm pin chuyển cam dưới 20% và nhấp nháy dưới 10% (hiện 750 ms, ẩn 750 ms). Khi sạc, cảnh báo tắt.
 
 Để gỡ bản portable, tắt **General → Start with Windows**, chọn **Quit widget** rồi xóa file `TaskbarWidget.exe`. Bạn có thể giữ lại cấu hình để dùng lần sau.
 

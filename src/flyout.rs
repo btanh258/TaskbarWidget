@@ -461,7 +461,6 @@ impl View {
     }
     fn paint(&mut self, c: &Canvas) {
         let th = Theme::new(self.light);
-        c.grayscale_text();
         c.clear(0xff000000 | th.bg);
         let mut hits = std::mem::take(&mut self.hits);
         hits.clear();

@@ -1,3 +1,4 @@
+mod native;
 use crate::Reading;
 use std::collections::HashMap;
 use windows::{
@@ -46,6 +47,14 @@ impl Demand {
         }
     }
 }
+#[derive(Default, Debug, PartialEq, Eq, Clone, Copy)]
+struct Fallback {
+    gpu: bool,
+    vram: bool,
+    thermal: bool,
+    disk: bool,
+    net: bool,
+}
 #[derive(Default)]
 struct Counters {
     query: PDH_HQUERY,
@@ -67,7 +76,13 @@ impl Drop for Counters {
     }
 }
 impl Counters {
-    fn configure(&mut self, demand: Demand) {
+    fn configure(&mut self, demand: Fallback) {
+        if demand == Fallback::default() {
+            if !self.query.is_invalid() {
+                *self = Self::default();
+            }
+            return;
+        }
         unsafe {
             if self.query.is_invalid() && PdhOpenQueryW(PCWSTR::null(), 0, &mut self.query) != 0 {
                 return;
@@ -76,7 +91,7 @@ impl Counters {
             // shared by the taskbar and the open device panel.
             for (needed, path, dest) in [
                 (
-                    demand.gpu.any() || demand.vram,
+                    demand.gpu,
                     r"\GPU Engine(*)\Utilization Percentage",
                     &mut self.gpu,
                 ),
@@ -86,7 +101,7 @@ impl Counters {
                     &mut self.vram,
                 ),
                 (
-                    demand.cpu,
+                    demand.thermal,
                     r"\Thermal Zone Information(*)\Temperature",
                     &mut self.thermal,
                 ),
@@ -254,6 +269,9 @@ fn adapter_key(high: i32, low: u32) -> String {
 pub struct Monitor {
     cpu: Option<CpuTime>,
     counters: Counters,
+    graphics: native::Graphics,
+    network: native::Network,
+    thermal: native::Query,
     adapters: HashMap<String, usize>,
     gpu_engines: HashMap<Engine, f64>,
     sensors: crate::sensors::Sensors,
@@ -269,6 +287,9 @@ impl Monitor {
                     break;
                 };
                 if let Ok(d) = unsafe { adapter.GetDesc1() } {
+                    if d.Flags & DXGI_ADAPTER_FLAG_SOFTWARE.0 as u32 != 0 {
+                        continue;
+                    }
                     adapters.insert(
                         adapter_key(d.AdapterLuid.HighPart, d.AdapterLuid.LowPart),
                         d.DedicatedVideoMemory,
@@ -276,12 +297,13 @@ impl Monitor {
                 }
             }
         }
-        let mut counters = Counters::default();
-        counters.configure(demand);
         Self {
             selected_gpu: None,
             cpu: None,
-            counters,
+            counters: Counters::default(),
+            graphics: Default::default(),
+            network: Default::default(),
+            thermal: Default::default(),
             demand,
             adapters,
             gpu_engines: HashMap::new(),
@@ -301,7 +323,18 @@ impl Monitor {
     }
     pub fn configure(&mut self, demand: Demand) {
         if demand != self.demand {
-            self.counters.configure(demand);
+            if !demand.net {
+                self.network = Default::default();
+            }
+            if !demand.gpu.any() && !demand.vram {
+                self.graphics = Default::default();
+            } else if !demand.vram {
+                self.graphics.hide_vram();
+            }
+            if !demand.cpu {
+                self.cpu = None;
+                self.thermal = Default::default();
+            }
             self.demand = demand;
         }
     }
@@ -309,14 +342,32 @@ impl Monitor {
         let mut rows = Vec::with_capacity(12);
         let mut add =
             |key: &str, name: &str, text: String| rows.push(Reading::metric(key, name, text));
-        let c = &mut self.counters;
-        let collected = !c.query.is_invalid() && unsafe { PdhCollectQueryData(c.query) } == 0;
         let (mut temp, watts) = if self.demand.cpu {
             self.sensors.cpu()
         } else {
             (None, None)
         };
-        if temp.is_none() && collected {
+        self.gpu_engines.clear();
+        let network = if self.demand.net {
+            self.network.sample()
+        } else {
+            Ok(None)
+        };
+        if self.demand.cpu && temp.is_none() {
+            temp = self.thermal.thermal();
+        }
+        let fallback = Fallback {
+            thermal: self.demand.cpu && temp.is_none(),
+            gpu: (self.demand.gpu.any() || self.demand.vram)
+                && !self.graphics.usage(&mut self.gpu_engines),
+            vram: self.demand.vram && !self.graphics.vram(),
+            net: network.is_err(),
+            disk: self.demand.disk,
+        };
+        let c = &mut self.counters;
+        c.configure(fallback);
+        let collected = !c.query.is_invalid() && unsafe { PdhCollectQueryData(c.query) } == 0;
+        if fallback.thermal && collected {
             c.each(c.thermal, |_, kelvin| {
                 let celsius = kelvin - 273.15;
                 if (0.0..150.0).contains(&celsius) {
@@ -356,15 +407,13 @@ impl Monitor {
         {
             add("ssd", "SSD", format!("{t}°"));
         }
-        if !collected {
-            return rows;
+        if fallback.gpu && collected {
+            c.each(c.gpu, |name, v| {
+                if let Some(engine) = Engine::parse(name) {
+                    *self.gpu_engines.entry(engine).or_default() += v;
+                }
+            });
         }
-        self.gpu_engines.clear();
-        c.each(c.gpu, |name, v| {
-            if let Some(engine) = Engine::parse(name) {
-                *self.gpu_engines.entry(engine).or_default() += v;
-            }
-        });
         let busiest = self
             .gpu_engines
             .iter()
@@ -405,13 +454,23 @@ impl Monitor {
         if let Some(v) = extra.memory {
             add("memclk", "VRAM clock", format!("{v}MHz"));
         }
-        c.each(c.vram, |name, used| {
-            let id = String::from_utf16_lossy(name).to_ascii_lowercase();
-            let id = id.split("_phys_").next().unwrap_or(&id);
-            if chosen.is_some_and(|s| s == id)
-                && let Some(&total) = self.adapters.get(id)
-                && total > 0
-            {
+        if self.demand.vram
+            && let Some(id) = chosen
+            && let Some(&total) = self.adapters.get(id)
+            && total > 0
+        {
+            let mut used = None;
+            if !fallback.vram {
+                used = self.graphics.memory.get(id).map(|v| *v as f64);
+            } else if collected {
+                c.each(c.vram, |name, bytes| {
+                    let name = String::from_utf16_lossy(name).to_ascii_lowercase();
+                    if name.split("_phys_").next() == Some(id.as_str()) {
+                        used = Some(bytes);
+                    }
+                });
+            }
+            if let Some(used) = used {
                 add(
                     "vram",
                     "VRAM",
@@ -423,22 +482,23 @@ impl Monitor {
                     ),
                 );
             }
-        });
+        }
         let mut disk = PDH_FMT_COUNTERVALUE::default();
-        if !c.disk.is_invalid()
+        if fallback.disk
+            && collected
+            && !c.disk.is_invalid()
             && unsafe { PdhGetFormattedCounterValue(c.disk, PDH_FMT_DOUBLE, None, &mut disk) } == 0
             && disk.CStatus <= 1
         {
-            add(
-                "disk",
-                "Disk",
-                format!(
-                    "{:.0}%",
-                    (100. - unsafe { disk.Anonymous.doubleValue }).clamp(0., 100.)
-                ),
-            );
+            let percent = (100. - unsafe { disk.Anonymous.doubleValue }).clamp(0., 100.);
+            add("disk", "Disk", format!("{percent:.0}%"));
         }
-        if let Some((rx, tx)) = c.sum(c.rx).zip(c.sum(c.tx)) {
+        let rate_pair = if fallback.net && collected {
+            c.sum(c.rx).zip(c.sum(c.tx))
+        } else {
+            network.ok().flatten()
+        };
+        if let Some((rx, tx)) = rate_pair {
             add("net", "NET", format!("↓{} ↑{}", rate(rx), rate(tx)));
         }
         rows.sort_by_key(|r| {
@@ -464,6 +524,19 @@ impl Monitor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn idle_monitor_never_opens_pdh_and_releases_fallbacks() {
+        let mut counters = Counters::default();
+        counters.configure(Fallback::default());
+        assert!(counters.query.is_invalid());
+        counters.configure(Fallback {
+            disk: true,
+            ..Default::default()
+        });
+        assert!(counters.gpu.is_invalid() && counters.rx.is_invalid());
+        counters.configure(Fallback::default());
+        assert!(counters.query.is_invalid() && counters.disk.is_invalid());
+    }
     #[test]
     fn opening_and_closing_panel_preserves_network_rate_samples() {
         use std::{thread::sleep, time::Duration};

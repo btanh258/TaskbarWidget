@@ -207,11 +207,6 @@ impl Canvas {
             Self(g, !opaque)
         }
     }
-    pub fn grayscale_text(&self) {
-        unsafe {
-            GdipSetTextRenderingHint(self.0, TextRenderingHintAntiAliasGridFit);
-        }
-    }
     pub fn clear(&self, argb: u32) {
         unsafe {
             GdipGraphicsClear(self.0, argb);

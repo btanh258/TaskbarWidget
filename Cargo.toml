@@ -20,6 +20,7 @@ sha2 = "0.10"
 tempfile = "3"
 tungstenite = "0.28"
 windows = { version = "0.62", features = [
+    "Win32_NetworkManagement_IpHelper", "Win32_NetworkManagement_Ndis",
     "Win32_Devices_DeviceAndDriverInstallation", "Win32_Devices_Properties", "Win32_Devices_HumanInterfaceDevice",
     "Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus", "Win32_Graphics_Dwm", "Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common",
     "Win32_Security", "Win32_Security_Authorization", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_System_LibraryLoader",

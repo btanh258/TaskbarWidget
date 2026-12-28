@@ -1,4 +1,4 @@
-use crate::drawing::{BOLD, CENTER, Canvas, GLYPH, LEFT, NORMAL};
+use crate::drawing::{BOLD, CENTER, Canvas, GLYPH, LEFT, NORMAL, SEGOE_UI_BOLD};
 use crate::flyout::{self, Action, Panel};
 use crate::maintenance::Update;
 use crate::{
@@ -41,6 +41,15 @@ struct Item {
     charging: bool,
     warn: bool,
     blink: bool,
+}
+impl Item {
+    fn value_font(&self) -> &'static str {
+        if self.kind.is_some() {
+            SEGOE_UI_BOLD
+        } else {
+            BOLD
+        }
+    }
 }
 #[derive(Default)]
 struct Segment {
@@ -107,10 +116,12 @@ impl Paint {
                     let old = previous.get(i);
                     let mut seg = std::mem::take(&mut self.segments[i]);
                     if old.is_none_or(|o| o.label != r.label) {
-                        seg.label = c.measure(&r.label, BOLD, self.size);
+                        seg.label = c.measure(&r.label, SEGOE_UI_BOLD, self.size);
                     }
-                    if old.is_none_or(|o| o.value != r.value) {
-                        seg.value = c.measure(&r.value, BOLD, self.size);
+                    if old
+                        .is_none_or(|o| o.value != r.value || o.kind.is_some() != r.kind.is_some())
+                    {
+                        seg.value = c.measure(&r.value, r.value_font(), self.size);
                     }
                     if old.is_none_or(|o| o.charging != r.charging) {
                         seg.bolt = if r.charging {
@@ -175,6 +186,7 @@ impl Paint {
             let drawn = Canvas::bitmap(width, height, bits.cast(), |c| {
                 c.clear(0x01000000);
                 let fg = if self.light { 0 } else { 0xffffff };
+                let accent = if self.light { 0x004879 } else { 0x9cd8ff };
                 let warn = if self.light { 0xb45309 } else { 0xf59e0b };
                 let mut x = 6. * self.scale;
                 let h = height as f32;
@@ -198,10 +210,11 @@ impl Paint {
                     }
                     let draw = !r.blink || !self.off;
                     let color = if r.warn { warn } else { fg };
+                    let heading = if r.warn { warn } else { accent };
                     if let Some(icon) = &r.kind {
                         let sz = self.icon_size();
                         if draw {
-                            c.icon(icon, color, [x, (h - sz) / 2., sz, sz]);
+                            c.icon(icon, heading, [x, (h - sz) / 2., sz, sz]);
                         }
                         x += sz + 4. * self.scale;
                     }
@@ -219,16 +232,16 @@ impl Paint {
                         if !r.label.is_empty() {
                             c.text(
                                 &r.label,
-                                BOLD,
+                                SEGOE_UI_BOLD,
                                 self.size,
-                                color,
+                                heading,
                                 [x + m.bolt, 0., m.label + 1., h],
                                 LEFT,
                             );
                         }
                         c.text(
                             &r.value,
-                            BOLD,
+                            r.value_font(),
                             self.size,
                             color,
                             [x + m.label + m.bolt, 0., m.value + 1., h],
@@ -1248,11 +1261,21 @@ mod tests {
         }
     }
     #[test]
-    fn low_battery_blinks_only_below_ten_while_discharging() {
+    fn battery_color_and_blink_follow_both_thresholds_and_charging() {
         let s = Settings::parse(None);
-        for (pct, charging, blink) in [(9, false, true), (10, false, false), (9, true, false)] {
+        for (pct, charging, warn, blink) in [
+            (20, false, false, false),
+            (19, false, true, false),
+            (10, false, true, false),
+            (9, false, true, true),
+            (0, false, true, true),
+            (8, true, false, false),
+            (15, true, false, false),
+        ] {
             let r = Reading::battery("win:one".into(), "Mouse".into(), pct, charging);
-            assert_eq!(items(&[r], &s)[0].blink, blink);
+            let row = &items(&[r], &s)[0];
+            assert_eq!((row.warn, row.blink), (warn, blink));
+            assert_eq!(row.value_font(), SEGOE_UI_BOLD);
         }
     }
     #[test]
