@@ -1,3 +1,4 @@
+mod disk;
 mod native;
 use crate::Reading;
 use std::collections::HashMap;
@@ -272,6 +273,7 @@ pub struct Monitor {
     graphics: native::Graphics,
     network: native::Network,
     thermal: native::Query,
+    disk: disk::Disk,
     adapters: HashMap<String, usize>,
     gpu_engines: HashMap<Engine, f64>,
     sensors: crate::sensors::Sensors,
@@ -304,6 +306,7 @@ impl Monitor {
             graphics: Default::default(),
             network: Default::default(),
             thermal: Default::default(),
+            disk: Default::default(),
             demand,
             adapters,
             gpu_engines: HashMap::new(),
@@ -323,6 +326,9 @@ impl Monitor {
     }
     pub fn configure(&mut self, demand: Demand) {
         if demand != self.demand {
+            if !demand.disk {
+                self.disk = Default::default();
+            }
             if !demand.net {
                 self.network = Default::default();
             }
@@ -356,13 +362,18 @@ impl Monitor {
         if self.demand.cpu && temp.is_none() {
             temp = self.thermal.thermal();
         }
+        let disk_usage = if self.demand.disk {
+            self.disk.sample()
+        } else {
+            Ok(None)
+        };
         let fallback = Fallback {
             thermal: self.demand.cpu && temp.is_none(),
             gpu: (self.demand.gpu.any() || self.demand.vram)
                 && !self.graphics.usage(&mut self.gpu_engines),
             vram: self.demand.vram && !self.graphics.vram(),
             net: network.is_err(),
-            disk: self.demand.disk,
+            disk: disk_usage.is_err(),
         };
         let c = &mut self.counters;
         c.configure(fallback);
@@ -484,13 +495,17 @@ impl Monitor {
             }
         }
         let mut disk = PDH_FMT_COUNTERVALUE::default();
-        if fallback.disk
+        let busy = if fallback.disk
             && collected
             && !c.disk.is_invalid()
             && unsafe { PdhGetFormattedCounterValue(c.disk, PDH_FMT_DOUBLE, None, &mut disk) } == 0
             && disk.CStatus <= 1
         {
-            let percent = (100. - unsafe { disk.Anonymous.doubleValue }).clamp(0., 100.);
+            Some((100. - unsafe { disk.Anonymous.doubleValue }).clamp(0., 100.))
+        } else {
+            disk_usage.ok().flatten()
+        };
+        if let Some(percent) = busy {
             add("disk", "Disk", format!("{percent:.0}%"));
         }
         let rate_pair = if fallback.net && collected {

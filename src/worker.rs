@@ -42,29 +42,25 @@ struct Plan {
     demand: Demand,
 }
 type Schedule = Option<Plan>;
-fn poll(rx: Receiver<Schedule>, mut sample: impl FnMut(Plan)) {
-    let mut interval = None;
+fn poll(rx: Receiver<Schedule>, mut sample: impl FnMut(Schedule)) {
+    let Ok(mut schedule) = rx.recv() else {
+        return;
+    };
     loop {
-        if let Some(d) = interval {
-            sample(d)
+        sample(schedule);
+        if let Some(plan) = schedule {
+            match rx.recv_timeout(plan.period) {
+                Ok(next) => schedule = next,
+                Err(RecvTimeoutError::Timeout) => continue,
+                Err(RecvTimeoutError::Disconnected) => break,
+            }
+        } else if let Ok(next) = rx.recv() {
+            schedule = next;
         } else {
-            match rx.recv() {
-                Ok(v) => {
-                    interval = v;
-                    continue;
-                }
-                Err(_) => break,
-            }
+            break;
         }
-        match rx.recv_timeout(interval.unwrap().period) {
-            Ok(v) => {
-                interval = v;
-                while let Ok(v) = rx.try_recv() {
-                    interval = v;
-                }
-            }
-            Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+        while let Ok(next) = rx.try_recv() {
+            schedule = next;
         }
     }
 }
@@ -87,6 +83,13 @@ impl Workers {
             let mut monitor = None;
             let mut diagnostic_gpu = None;
             poll(s, |plan| {
+                let Some(plan) = plan else {
+                    // Closing Overview with the system strip disabled does not
+                    // trigger another sample. Release the providers before waiting.
+                    monitor = None;
+                    diagnostic_gpu = None;
+                    return;
+                };
                 let data = if demo_mode {
                     crate::demo(true)
                 } else {
@@ -109,6 +112,9 @@ impl Workers {
             let mut scanner = crate::usb::Scanner::default();
             let mut seen = BTreeMap::<String, (Instant, Reading)>::new();
             poll(b, |plan| {
+                let Some(plan) = plan else {
+                    return;
+                };
                 let interval = plan.period;
                 if demo_mode {
                     send.send(Output::Devices(crate::demo(false)));
@@ -196,6 +202,23 @@ impl Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn stopping_a_running_poller_releases_providers_before_waiting() {
+        let (tx, rx) = mpsc::channel();
+        let (events, observed) = mpsc::channel();
+        let worker = thread::spawn(move || poll(rx, |s| events.send(s).unwrap()));
+        let plan = Some(Plan {
+            period: Duration::from_secs(60),
+            demand: Demand::ALL,
+        });
+        for next in [plan, None, plan] {
+            tx.send(next).unwrap();
+            assert!(observed.recv_timeout(Duration::from_secs(3)).unwrap() == next);
+        }
+        drop(tx);
+        worker.join().unwrap();
+    }
 
     #[test]
     fn locked_session_stops_both_pollers_and_unlock_restores_intervals() {
